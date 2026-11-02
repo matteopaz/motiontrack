@@ -1,0 +1,22 @@
+{
+  "name": "motiontrack",
+  "version": "1.0.0",
+  "description": "Local MuJoCo webcam teleoperation lab",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "start": ".venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000",
+    "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.0",
+    "three": "^0.186.1"
+  },
+  "private": true
+}

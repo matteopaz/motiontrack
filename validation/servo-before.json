@@ -1,0 +1,47 @@
+{
+  "position_only": {
+    "rotation_step_rad": 0.0,
+    "position_90_percent_settle_s": 0.845,
+    "error_m_at_250ms": 0.04510240591038976,
+    "error_m_at_500ms": 0.022921304644039287,
+    "angle_rad_at_500ms": 2.4324567284192094e-05,
+    "jaw_peak_to_peak_last_second_m": [
+      1.1254867740909114e-08,
+      1.125486773917439e-08
+    ],
+    "jaw_command_travel_last_second_m": [
+      0.0,
+      0.0
+    ]
+  },
+  "position_plus_rotation": {
+    "rotation_step_rad": 0.6,
+    "position_90_percent_settle_s": 1.085,
+    "error_m_at_250ms": 0.08742758264302684,
+    "error_m_at_500ms": 0.045529725319142705,
+    "angle_rad_at_500ms": 4.017810082797873e-05,
+    "jaw_peak_to_peak_last_second_m": [
+      1.1389879272342973e-06,
+      1.138987927236032e-06
+    ],
+    "jaw_command_travel_last_second_m": [
+      0.0,
+      0.0
+    ]
+  },
+  "noisy_gripper": {
+    "rotation_step_rad": 0.6,
+    "position_90_percent_settle_s": 1.085,
+    "error_m_at_250ms": 0.08742758256079987,
+    "error_m_at_500ms": 0.04552972527946029,
+    "angle_rad_at_500ms": 4.01780494046426e-05,
+    "jaw_peak_to_peak_last_second_m": [
+      0.0009174442975076053,
+      0.0009175529043899729
+    ],
+    "jaw_command_travel_last_second_m": [
+      0.08400000000000006,
+      0.08400000000000006
+    ]
+  }
+}

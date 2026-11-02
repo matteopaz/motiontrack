@@ -1,0 +1,96 @@
+import time
+import numpy as np
+from control import Calibration,Controller
+
+def test_calibration_and_decay():
+ c=Calibration();c.begin([0,0,0]);c.sample([.2,0,0]);c.finish()
+ assert c.ready
+ assert np.allclose(c.map([0,0,0]),c.output_center)
+ assert np.allclose(c.map([.1,0,0])-c.output_center,[.14,0,0])
+ distances=[np.linalg.norm(c.map([x,0,0])-c.output_center) for x in [.2,.21,.4,2]]
+ assert all(a<b for a,b in zip(distances,distances[1:]))
+ assert distances[-1]<.303
+ assert distances[2]-distances[1]<distances[1] # bounded tail
+
+def test_small_calibration_rejected():
+ c=Calibration();c.begin([0,0,0]);c.sample([.001,0,0]);c.finish();assert not c.ready
+
+def test_controller_convergence_and_dropout():
+ c=Controller();c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()
+ c.enabled=True;c.target=c.data.site('tcp').xpos.copy()+[0,.04,.02]
+ initial=np.linalg.norm(c.target-c.data.site('tcp').xpos)
+ for _ in range(600):
+  c.last_seen=time.monotonic();c.step()
+ assert np.linalg.norm(c.target-c.data.site('tcp').xpos)<initial*.4
+ assert np.all(c.data.qpos[:7]>=c.model.jnt_range[:7,0])
+ assert np.all(c.data.qpos[:7]<=c.model.jnt_range[:7,1])
+ held=c.data.qpos.copy();jaw_command=c.data.ctrl[7:].copy();c.last_seen=0;c.target+=.1
+ for _ in range(40):c.step()
+ assert np.allclose(c.data.ctrl[:7],0)
+ assert np.allclose(c.data.ctrl[7:],jaw_command)
+ assert np.max(abs(c.data.qpos[:7]-held[:7]))<1e-3
+ assert np.all(np.isfinite(c.data.qpos))
+
+def test_api():
+ from fastapi.testclient import TestClient
+ from server import app
+ with TestClient(app) as client:
+  assert client.get('/api/health').json()['engine']=='MuJoCo'
+  assert len(client.get('/api/model').json()['meshes'])>0
+  assert client.get('/').status_code==200
+  with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as ws:
+   ws.send_json({'type':'pose','p':[0,0,0],'r':[0,0,0,1],'grip':1,'clutch':True})
+   assert 'geoms' in ws.receive_json()
+
+def test_orientation_and_gripper_commands():
+ from scipy.spatial.transform import Rotation
+ c=Controller(); c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()
+ c.enabled=True;c.target=c.data.site('tcp').xpos.copy()
+ c.rotation=Rotation.from_rotvec([0,0,.12]).as_matrix()@c.rotation
+ c.grip=1.
+ for _ in range(800):
+  c.last_seen=time.monotonic();c.step()
+ error=Rotation.from_matrix(c.rotation@c.data.site('tcp').xmat.reshape(3,3).T).magnitude()
+ assert error<.02
+ assert np.allclose(c.data.qpos[7:],.025,atol=.002)
+ c.grip=0.
+ for _ in range(400):
+  c.last_seen=time.monotonic();c.step()
+ assert np.allclose(c.data.qpos[7:],0,atol=.002)
+
+def test_pid_telemetry_matches_command_and_clears_on_pause():
+ c=Controller();c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()
+ c.enabled=True;c.last_seen=time.monotonic()
+ c.target=c.data.site('tcp').xpos.copy()+[.01,-.02,.03]
+ c.step();s=c.state()
+ assert s['control_active']
+ assert np.allclose(s['pid']['p'],[.6,-1.2,1.8])
+ assert np.allclose(s['pid']['command'],np.clip(np.sum([s['pid'][n] for n in ['p','i','d','f']],axis=0),-.9,.9))
+ c.enabled=False;c.step();s=c.state()
+ assert not s['control_active']
+ assert all(np.allclose(v,0) for v in s['pid'].values())
+
+def test_tool_forward_axis_points_from_gripper_base_along_fingers():
+ c=Controller()
+ forward=c.data.site('tcp').xpos-c.data.body('gripper').xpos
+ forward/=np.linalg.norm(forward)
+ assert np.allclose(forward,c.data.site('tcp').xmat.reshape(3,3)[:,2])
+
+def test_observer_disconnect_does_not_pause_the_controlling_page():
+ from fastapi.testclient import TestClient
+ from server import app
+ with TestClient(app) as client:
+  with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as owner:
+   for p,clutch in [([0,0,0],True),([.2,0,0],True),([0,0,0],False)]:
+    owner.send_json(dict(type='pose',p=p,r=[0,0,0,1],grip=0,clutch=clutch))
+   owner.send_json(dict(type='enable',value=True))
+   for _ in range(100):
+    if owner.receive_json()['enabled']:break
+   else:assert False,'controller did not enable'
+   with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as observer:
+    assert observer.receive_json()['enabled']
+   assert client.get('/api/state').json()['enabled']
+   owner.send_json(dict(type='enable',value=False))
+   for _ in range(100):
+    if not owner.receive_json()['enabled']:break
+   assert not client.get('/api/state').json()['enabled']
