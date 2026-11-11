@@ -24,10 +24,10 @@ def test_controller_convergence_and_dropout():
  assert np.linalg.norm(c.target-c.data.site('tcp').xpos)<initial*.4
  assert np.all(c.data.qpos[:7]>=c.model.jnt_range[:7,0])
  assert np.all(c.data.qpos[:7]<=c.model.jnt_range[:7,1])
- held=c.data.qpos.copy();jaw_command=c.data.ctrl[7:].copy();c.last_seen=0;c.target+=.1
+ held=c.data.qpos.copy();jaw_command=c.data.ctrl[7:9].copy();c.last_seen=0;c.target+=.1
  for _ in range(40):c.step()
  assert np.allclose(c.data.ctrl[:7],0)
- assert np.allclose(c.data.ctrl[7:],jaw_command)
+ assert np.allclose(c.data.ctrl[7:9],jaw_command)
  assert np.max(abs(c.data.qpos[:7]-held[:7]))<1e-3
  assert np.all(np.isfinite(c.data.qpos))
 
@@ -47,16 +47,16 @@ def test_orientation_and_gripper_commands():
  c=Controller(); c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()
  c.enabled=True;c.target=c.data.site('tcp').xpos.copy()
  c.rotation=Rotation.from_rotvec([0,0,.12]).as_matrix()@c.rotation
- c.grip=1.
+ c.gripper_filter.set(False)  # open
  for _ in range(800):
   c.last_seen=time.monotonic();c.step()
  error=Rotation.from_matrix(c.rotation@c.data.site('tcp').xmat.reshape(3,3).T).magnitude()
  assert error<.02
- assert np.allclose(c.data.qpos[7:],.025,atol=.002)
- c.grip=0.
+ assert np.allclose(c.data.qpos[7:9],.025,atol=.002)
+ c.gripper_filter.set(True)  # closed
  for _ in range(400):
   c.last_seen=time.monotonic();c.step()
- assert np.allclose(c.data.qpos[7:],0,atol=.002)
+ assert np.allclose(c.data.qpos[7:9],0,atol=.002)
 
 def test_pid_telemetry_matches_command_and_clears_on_pause():
  c=Controller();c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()

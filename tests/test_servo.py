@@ -18,16 +18,20 @@ def test_position_and_rotation_do_not_starve_each_other():
  assert Rotation.from_matrix(c.rotation@c.data.site('tcp').xmat.reshape(3,3).T).magnitude()<.03
  assert np.linalg.norm(c.angular_command)<=2.5+1e-9
 
-def test_gripper_rejects_30hz_openness_noise_while_jaws_remain_synchronized():
+def test_gripper_ignores_30hz_openness_noise_inside_the_hysteresis_band():
+ # Noise around half-open never crosses either threshold: the jaws hold their
+ # state (open) without chatter and stay synchronized.
  c=active();jaw=[];command=[]
  for i in range(600):
-  c.grip=.5+.06*(-1)**(i//7);c.last_seen=time.monotonic();c.step()
-  jaw.append(c.data.qpos[7:].copy());command.append(c.data.ctrl[7:].copy())
+  if i%7==0:c.gripper_filter.classify(.5+.06*(-1)**(i//7))  # one camera sample per 7 ticks (~30 Hz)
+  c.last_seen=time.monotonic();c.step()
+  jaw.append(c.data.qpos[7:9].copy());command.append(c.data.ctrl[7:9].copy())
  jaw=np.array(jaw[-200:]);command=np.array(command[-200:])
+ assert not c.gripper_filter.closed
  assert np.max(np.ptp(jaw,axis=0))<.0003
  assert np.max(np.sum(abs(np.diff(command,axis=0)),axis=0))<.001
  assert np.max(abs(jaw[:,0]-jaw[:,1]))<.0001
- assert .010<np.mean(jaw)<.015
+ assert np.allclose(jaw,.025,atol=.001)
 
 def test_setpoint_step_has_no_derivative_kick_and_state_fk_is_current():
  import mujoco

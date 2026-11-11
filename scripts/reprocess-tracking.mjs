@@ -1,10 +1,14 @@
 // Re-estimate hand poses offline with the CURRENT mapping, without camera access.
+// Reads raw landmarks from `tracking` events in events.jsonl, runs the same
+// handPosition / palmOrientation code as the live page, and writes
+// reprocessed-poses.json: [{frame_ms, p:[x,y,z] m robot frame|null, r:quaternion [x,y,z,w]|null}].
 import fs from 'node:fs';
 import path from 'node:path';
 import {palmOrientation} from '../web/hand-orientation.js';
 import {handPosition} from '../web/hand-position.js';
 const folder=process.argv[2];if(!folder)throw Error('Usage: node scripts/reprocess-tracking.mjs recordings/<session>');
 const metadata=JSON.parse(fs.readFileSync(path.join(folder,'metadata.json')));
+// Recorded camera width/height give the aspect ratio used by the projection fit.
 const settings=metadata.details.camera,aspect=settings.width/settings.height;
 const events=fs.readFileSync(path.join(folder,'events.jsonl'),'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
 const poses=[];

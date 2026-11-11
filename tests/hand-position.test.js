@@ -1,8 +1,10 @@
+// Monocular translation fit (web/hand-position.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Vector3,Quaternion} from 'three';
 import {handPosition} from '../web/hand-position.js';
 
+// Guards that the projection fit recovers the exact palm centroid under rotation/foreshortening for both aspect ratios.
 test('palm rotation does not invent translation or inflate calibration reach',()=>{
  const points=[[0,-.06,0],[.04,.02,0],[0,.04,-.005],[-.02,.025,0],[-.04,.01,.002]];
  for(const aspect of [4/3,16/9])for(const angle of [0,.8,1.4,Math.PI]){
@@ -18,6 +20,7 @@ test('palm rotation does not invent translation or inflate calibration reach',()
   assert.ok(actual);assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-9));
  }
 });
+// Guards rejection of empty input, a collapsed (singular) palm and a non-positive aspect ratio.
 test('invalid, collapsed and behind-camera projections are rejected',()=>{
  assert.equal(handPosition([],[],4/3),null);
  const w=Array(21).fill({x:0,y:0,z:0}),l=Array(21).fill({x:.5,y:.5});

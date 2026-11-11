@@ -1,8 +1,10 @@
+"""recording.RecordingStore and /api/recordings tests."""
 import json
 import pytest
 from recording import RecordingStore
 
 def test_video_is_saved_continuously_with_ordered_idempotent_chunks(tmp_path):
+ # Guards: identical chunk retries are no-ops; gaps, changed retries, writes after close and bad ids are rejected.
  store=RecordingStore(tmp_path);meta=store.create({'mime':'video/webm'});session=meta['session']
  store.video(session,0,b'first');store.video(session,0,b'first')
  store.video(session,1,b'second')
@@ -16,6 +18,7 @@ def test_video_is_saved_continuously_with_ordered_idempotent_chunks(tmp_path):
  with pytest.raises(ValueError):store.folder('../escape')
 
 def test_recording_http_api_saves_video_and_robot_telemetry(tmp_path,monkeypatch):
+ # Guards: the HTTP API requires a local Origin header and round-trips start/video/events/stop.
  from fastapi.testclient import TestClient
  import server
  monkeypatch.setattr(server,'recordings',RecordingStore(tmp_path))
@@ -30,6 +33,7 @@ def test_recording_http_api_saves_video_and_robot_telemetry(tmp_path,monkeypatch
   assert client.post(f'/api/recordings/{session}/stop',headers=headers).json()['closed']
 
 def test_recording_start_retry_reuses_session_and_does_not_overwrite_video(tmp_path):
+ # Guards: a retried create with the same idempotency key returns the same session without truncating video.
  import uuid
  store=RecordingStore(tmp_path);details={'mime':'video/webm','idempotency_key':str(uuid.uuid4())}
  first=store.create(details);store.video(first['session'],0,b'video')
