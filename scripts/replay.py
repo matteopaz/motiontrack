@@ -36,11 +36,12 @@ def analyze(folder,simulate=False):
     elif kind=='enable':c.enabled=bool(cmd['value']) and c.cal.ready
     elif kind=='release':
      if c.cal.active:c.cal.finish()
+    elif kind=='tracking_lost':last_pose_ms=-1e9
     elif kind=='reset':c.enabled=False;c.cal=Calibration(c.envelope)
    if e['type']=='robot':
     expected=max(0,e['state'].get('sim_time',sim_origin+elapsed/1000)-sim_origin)
     while c.data.time+c.dt/2<expected:
-     c.last_seen=time.monotonic() if elapsed-last_pose_ms<200 else 0.;c.step()
+     c.last_seen=time.monotonic()-(elapsed-last_pose_ms)/1000;c.step()
     output.append(dict(browser_ms=e['browser_ms'],target=c.target.tolist(),tcp=c.data.site('tcp').xpos.tolist(),recorded_tcp=e['state']['tcp'],qpos=c.data.qpos.tolist(),solver_status=c.ik.status,solver_recoveries=c.ik.failures,enabled=c.enabled))
   (folder/'replay.json').write_text(json.dumps(output))
   summary['solver_recoveries']=c.ik.failures

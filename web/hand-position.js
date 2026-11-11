@@ -1,28 +1,58 @@
-import {Matrix3,Vector3} from 'three';
+import {Vector3} from 'three';
 import {cameraToRobot} from './frames.js';
 
-/** Fit camera translation from MediaPipe's metric, camera-oriented palm landmarks
- * and their image projections. Unlike a fixed apparent-palm-width estimate, this
- * accounts for palm foreshortening. Focal length remains approximate (0.9 W).
+export const palmIndices = [0, 5, 9, 13, 17];
+
+/**
+ * Fit palm depth from its perspective projection. The optional fixed palm size
+ * removes MediaPipe's frame-to-frame metric scale drift. The ratio of centered
+ * lengths keeps image/world shape disagreement from shrinking estimated depth.
  */
-export function handPosition(image,world,aspect){
- if(!Number.isFinite(aspect)||aspect<=0)return null;
- const indices=[0,5,9,13,17],n=indices.length;
- let su=0,sv=0,suv2=0,bx=0,by=0,bz=0;
- const center=new Vector3();
- for(const i of indices){
-  const p=image?.[i],w=world?.[i];
-  if(!p||!w||![p.x,p.y,w.x,w.y,w.z].every(Number.isFinite))return null;
-  const u=(p.x-.5)/.9,v=(p.y-.5)/(.9*aspect);
-  // tx - u*tz = u*Z-X; ty - v*tz = v*Z-Y.
-  const a=u*w.z-w.x,b=v*w.z-w.y;
-  su+=u;sv+=v;suv2+=u*u+v*v;bx+=a;by+=b;bz-=u*a+v*b;
-  center.add(new Vector3(w.x,w.y,w.z));
+export function fitHandPosition(image, world, aspect, palmSize = null) {
+ if (!Number.isFinite(aspect) || aspect <= 0) return null;
+ const center = new Vector3();
+ const points = [];
+ const rays = [];
+ for (const i of palmIndices) {
+  const p = image?.[i], w = world?.[i];
+  if (!p || !w || ![p.x, p.y, w.x, w.y, w.z].every(Number.isFinite)) return null;
+  const point = new Vector3(w.x, w.y, w.z);
+  center.add(point);
+  points.push(point);
+  rays.push(new Vector3((p.x - .5) / .9, (p.y - .5) / (.9 * aspect), 0));
  }
- const normal=new Matrix3().set(n,0,-su,0,n,-sv,-su,-sv,suv2);
- if(normal.determinant()<1e-7)return null;
- const translation=new Vector3(bx,by,bz).applyMatrix3(normal.invert());
- center.divideScalar(n).add(translation);
- if(![center.x,center.y,center.z].every(Number.isFinite)||center.z<.1||center.z>2.5)return null;
- return cameraToRobot(center).toArray();
+ center.divideScalar(points.length);
+ const radius = Math.sqrt(points.reduce((sum, p) => sum + p.distanceToSquared(center), 0) / points.length);
+ if (radius < 1e-5) return null;
+ const scale = palmSize === null ? 1 : palmSize / radius;
+ const meanRay = new Vector3();
+ const meanOffset = new Vector3();
+ const offsets = points.map((point, i) => {
+  const p = point.sub(center).multiplyScalar(scale);
+  const ray = rays[i];
+  const offset = new Vector3(p.x - ray.x * p.z, p.y - ray.y * p.z, 0);
+  meanRay.add(ray);
+  meanOffset.add(offset);
+  return offset;
+ });
+ meanRay.divideScalar(points.length);
+ meanOffset.divideScalar(points.length);
+ let rayPower = 0, offsetPower = 0, dot = 0;
+ for (let i = 0; i < points.length; i++) {
+  const ray = rays[i].sub(meanRay), offset = offsets[i].sub(meanOffset);
+  rayPower += ray.lengthSq();
+  offsetPower += offset.lengthSq();
+  dot += ray.dot(offset);
+ }
+ if (rayPower < 1e-7 || dot <= 0) return null;
+ const depth = Math.sqrt(offsetPower / rayPower);
+ const alignment = Math.min(1, dot / Math.sqrt(offsetPower * rayPower));
+ if (!Number.isFinite(depth) || depth < .1 || depth > 2.5) return null;
+ const position = meanRay.multiplyScalar(depth).sub(meanOffset);
+ position.z = depth;
+ return {p: cameraToRobot(position).toArray(), alignment, radius};
+}
+
+export function handPosition(image, world, aspect) {
+ return fitHandPosition(image, world, aspect)?.p ?? null;
 }

@@ -16,9 +16,11 @@ def restore(controller,path):
  controller.data.qpos[:]=np.clip(q,controller.model.jnt_range[:,0],controller.model.jnt_range[:,1])
  controller.data.qvel[:]=0;controller.data.ctrl[:7]=0
  jaw=float(np.mean(controller.data.qpos[7:]));controller.data.ctrl[7:]=jaw
- controller.gripper_filter.position=jaw;controller.gripper_filter.held=jaw/.025;controller.gripper_filter.smoothed=jaw/.025
+ controller.gripper_filter.position=jaw
+ controller.gripper_filter.smoothed=controller.gripper_filter.intermediate=controller.gripper_filter.previous_raw=jaw/.025
  mujoco.mj_forward(controller.model,controller.data)
- controller.target=controller.data.site('tcp').xpos.copy();controller.previous_tcp=controller.target.copy();controller.raw_target=controller.target.copy()
+ controller.target=controller.data.site('tcp').xpos.copy();controller.raw_target=controller.target.copy()
  controller.rotation=controller.data.site('tcp').xmat.reshape(3,3).copy();controller.raw_rotation=controller.rotation.copy()
+ controller.goal=controller.target.copy();controller.goal_rotation=controller.rotation.copy()
  controller.cal.center=center;controller.cal.radius=radius;controller.cal.ready=True
  controller.enabled=False;path.unlink();return True

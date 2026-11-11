@@ -37,7 +37,7 @@ def test_braking_bounds_override_a_stale_outward_acceleration_command():
 def test_passive_gripper_excursions_do_not_make_arm_ik_infeasible():
  c=active();c.data.qpos[7:]=[-.05,.08]
  mujoco.mj_forward(c.model,c.data);c.config.update(c.data.qpos)
- c.task.set_target(mink.SE3.from_rotation_and_translation(mink.SO3.from_matrix(c.data.site('tcp').xmat.reshape(3,3)),c.data.site('tcp').xpos.copy()))
+ c.task.set_twist(c.data,np.zeros(3),np.zeros(3),0.,c.dt)
  velocity=c.ik.solve(c.config,c.task,c.dt)
  assert np.all(np.isfinite(velocity)) and c.ik.status=='QP'
 
@@ -69,3 +69,46 @@ def test_large_random_target_changes_keep_control_and_joint_limits():
  report=stress(1000)
  assert report['enabled'] and report['max_arm_limit_penetration_rad']<.005
  assert report['max_command_rad_s']<=1.5+1e-8 and report['mujoco_warning_count']==0
+
+def test_exact_straight_arm_recovers_axial_motion():
+ c=active();c.data.qpos[:]=0.
+ mujoco.mj_forward(c.model,c.data)
+ c.target=np.array([0.,0.,1.26]);c.rotation=np.eye(3)
+ for _ in range(350):
+  c.last_seen=time.monotonic();c.step()
+  assert np.max(np.abs(c.data.ctrl[:7]))<=1.5
+ assert np.linalg.norm(c.data.site('tcp').xpos-c.target)<.003
+ assert c.task.sigma_min>c.task.singular_threshold
+ assert c.ik.failures==0
+
+def test_wrist_projection_preserves_reachable_position_and_has_exact_posture():
+ from scipy.spatial.transform import Rotation
+ c=Controller();data=c.data
+ position=np.array([.34,0.,.59])
+ rotation=Rotation.from_euler('y',55,degrees=True).as_matrix()
+ p,r,correction=c.wrist_reach.project(position,rotation,data.site('tcp').xpos,data.site('tcp').xmat.reshape(3,3))
+ assert np.allclose(p,position) and correction>.1
+ wrist=np.linalg.norm(p-c.wrist_reach.tool*r[:,2]-c.wrist_reach.shoulder)
+ assert np.isclose(wrist,c.wrist_reach.inner)
+ posture=c.wrist_reach.posture(p,r,data)
+ assert posture is not None
+ data.qpos[:7]=posture
+ mujoco.mj_forward(c.model,data)
+ assert np.allclose(data.site('tcp').xpos,p,atol=1e-8)
+ assert np.allclose(data.site('tcp').xmat.reshape(3,3),r,atol=1e-8)
+
+def test_recorded_pose_stall_can_leave_the_wrong_branch():
+ from scipy.spatial.transform import Rotation
+ c=active()
+ # Arm pose and requested tool pose near 02:19 of recording 7675e987.
+ c.data.qpos[:7]=[1.033502,-.956106,2.018259,-2.0644,-1.554882,2.06364,-.722273]
+ c.target=np.array([.330415,.006925,.584913])
+ c.rotation=Rotation.from_matrix(np.array([
+  [-.101942,.980713,.166765],[-.908343,-.160118,.386361],[.405611,-.112093,.907146],
+ ])).as_matrix()
+ mujoco.mj_forward(c.model,c.data)
+ for _ in range(1400):
+  c.last_seen=time.monotonic();c.step()
+ assert np.linalg.norm(c.data.site('tcp').xpos-c.target)<.008
+ assert Rotation.from_matrix(c.goal_rotation @ c.data.site('tcp').xmat.reshape(3,3).T).magnitude()<.05
+ assert c.ik.failures==0

@@ -15,6 +15,12 @@ def test_calibration_and_decay():
 def test_small_calibration_rejected():
  c=Calibration();c.begin([0,0,0]);c.sample([.001,0,0]);c.finish();assert not c.ready
 
+def test_one_bad_depth_frame_does_not_set_calibration_radius():
+ c=Calibration();c.begin([0,0,0])
+ for x in [0,.12,.16,1.9,.17,.14]:c.sample([x,0,0])
+ c.finish()
+ assert c.ready and np.isclose(c.radius,.17)
+
 def test_controller_convergence_and_dropout():
  c=Controller();c.cal.begin([0,0,0]);c.cal.sample([.2,0,0]);c.cal.finish()
  c.enabled=True;c.target=c.data.site('tcp').xpos.copy()+[0,.04,.02]
@@ -40,7 +46,10 @@ def test_api():
   assert client.get('/').status_code==200
   with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as ws:
    ws.send_json({'type':'pose','p':[0,0,0],'r':[0,0,0,1],'grip':1,'clutch':True})
-   assert 'geoms' in ws.receive_json()
+   state=ws.receive_json()
+   assert 'geoms' in state
+   times=[state['sim_time']]+[ws.receive_json()['sim_time'] for _ in range(5)]
+   assert all(b>a for a,b in zip(times,times[1:]))
 
 def test_orientation_and_gripper_commands():
  from scipy.spatial.transform import Rotation
@@ -64,7 +73,7 @@ def test_pid_telemetry_matches_command_and_clears_on_pause():
  c.target=c.data.site('tcp').xpos.copy()+[.01,-.02,.03]
  c.step();s=c.state()
  assert s['control_active']
- assert np.allclose(s['pid']['p'],[.6,-1.2,1.8])
+ assert np.allclose(s['pid']['p'],c.position_gain*np.array([.01,-.02,.03]))
  assert np.allclose(s['pid']['command'],np.clip(np.sum([s['pid'][n] for n in ['p','i','d','f']],axis=0),-.9,.9))
  c.enabled=False;c.step();s=c.state()
  assert not s['control_active']

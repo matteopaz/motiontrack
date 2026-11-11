@@ -18,3 +18,10 @@ def test_rotation_and_jaw_tracking_delay_under_100ms_for_feasible_motion():
  jaw=run(amplitude=0,gripper_amplitude=.3,frequency=.5,seconds=5.)
  assert 0<=rotation['rotation_delay_ms']<100
  assert 0<=jaw['gripper_delay_ms']<100
+
+def test_small_reachable_pose_changes_arrive_without_a_hold_band():
+ tests=[dict(amplitude=.0005),dict(amplitude=0.,rotation_amplitude=np.deg2rad(.2)),
+        dict(amplitude=0.,gripper_amplitude=.01)]
+ for parameters in tests:
+  result=run(kind='step',seconds=2.5,**parameters)
+  assert result['step_90_percent_rendered_settle_ms']<300

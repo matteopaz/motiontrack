@@ -11,7 +11,8 @@ E.SubElement(g,'geom',type='box',size='0.045 0.028 0.025',mass='0.3',rgba='0.18 
 E.SubElement(g,'site',name='tcp',pos='0 0 0.10',size='0.008',rgba='0 1 0 1')
 for name,sign in [('left',1),('right',-1)]:
  f=E.SubElement(g,'body',name=name,pos=f'{sign*.012} 0 0.055')
- E.SubElement(f,'joint',name=name,type='slide',axis=f'{sign} 0 0',range='0 0.025',damping='8')
+ E.SubElement(f,'joint',name=name,type='slide',axis=f'{sign} 0 0',range='0 0.025',damping='8',
+              solreflimit='0.01 1',solimplimit='0.95 0.99 0.001')
  E.SubElement(f,'geom',type='box',size='0.007 0.018 0.035',mass='0.04',rgba='0.65 0.7 0.75 1')
  E.SubElement(r.find('actuator'),'position',joint=name,kp='400',ctrlrange='0 0.025')
 for name in ['gripper','left','right']:
@@ -19,6 +20,9 @@ for name in ['gripper','left','right']:
 for name in ['left','right']:
  E.SubElement(r.find('contact'),'exclude',body1='link6',body2=name)
 # The generic parallel gripper has mechanically synchronized jaws.
+# Their faces have clearance at the closed stop. A link impact can push a
+# soft slide stop past zero, where jaw-to-jaw contact can trap both sliders.
+E.SubElement(r.find('contact'),'exclude',body1='left',body2='right')
 E.SubElement(E.SubElement(r,'equality'),'joint',joint1='left',joint2='right',polycoef='0 1 0 0 0')
 # DiffIK outputs joint velocities directly; avoid a second position servo
 # integrating tiny targets and fighting the Cartesian controller.

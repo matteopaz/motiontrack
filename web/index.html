@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>motiontrack</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css">
+<title>motiontrack</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css?v=servo-review">
 <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
 </head>
 <body>
@@ -20,13 +20,13 @@
 </main>
 <aside class="hud" aria-label="Control and statistics HUD">
  <div id="connection">CONNECTING</div><div id="recordingStatus">REC off</div><div id="motionStatus">HOLD: waiting for engine</div>
- <div class="controls"><button id="camera">Start camera</button><button id="enable" disabled>Enable control</button><button id="stop">Stop [Esc]</button><button id="reset">Clear calibration</button></div>
- <div class="stats"><span>camera</span><span><b id="fps">—</b> fps</span><span>inference</span><span><b id="inference">—</b> ms</span><span>IK</span><span id="solver">—</span><span>servo</span><span><b id="servoHz">—</b> Hz</span><span>IK + physics</span><span><b id="control">—</b> ms</span><span>frame → state</span><span><b id="roundtrip">—</b> ms</span><span>frame→rendered TCP / jaw</span><span id="actualLag">collecting</span><span>hold jitter</span><span id="holdJitter">—</span><span>input / ray limit</span><span id="reach">—</span><span>error</span><span><b id="positionError">—</b> m</span></div>
+ <div class="controls"><button id="camera" disabled>Start camera</button><button id="enable" disabled>Enable control</button><button id="stop">Stop [Esc]</button><button id="reset">Clear calibration</button></div>
+ <div class="stats"><span>camera</span><span><b id="fps">—</b> fps</span><span>inference</span><span><b id="inference">—</b> ms</span><span>IK</span><span id="solver">—</span><span>servo</span><span><b id="servoHz">—</b> Hz</span><span>IK + physics</span><span><b id="control">—</b> ms</span><span>frame → state</span><span><b id="roundtrip">—</b> ms</span><span>frame→rendered TCP / jaw</span><span id="actualLag">collecting</span><span>hold jitter</span><span id="holdJitter">—</span><span>input / ray limit</span><span id="reach">—</span><span>hand → TCP</span><span><b id="positionError">—</b> m</span></div>
  <div id="pidValues">P — / I — / D — m/s</div>
  <div id="calTitle">Hold Space to set your reach</div>
  <div id="calText">Hand at keydown = center. Sweep ≥4 cm, release.</div>
  <div class="bar"><div id="calBar"></div></div>
  <div id="message" role="status">Awaiting camera.</div>
 </aside>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=servo-review"></script>
 </body></html>

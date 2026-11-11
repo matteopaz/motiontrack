@@ -1,4 +1,5 @@
 import asyncio
+import math
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,13 +15,18 @@ ROOT=Path(__file__).parent
 robot=Controller()
 restore(robot,ROOT/'.runtime/resume.json')
 control_owner=None
+calibration_owner=None
 recordings=RecordingStore(ROOT/'recordings')
 # Snapshot hashes once: editing files during development must not mislabel a
 # running controller's recordings with source/model versions it has not loaded.
-SOURCE_PATHS=['control.py','web/frames.js','web/hand-position.js','web/hand-orientation.js','filtering.py','ik.py','resume.py','web/tracking-metrics.js','scripts/model.py']
+SOURCE_PATHS = [
+    'server.py', 'control.py', 'filtering.py', 'ik.py', 'resume.py', 'scripts/model.py',
+    'web/app.js', 'web/tracker.js', 'web/frames.js', 'web/hand-position.js',
+    'web/hand-orientation.js', 'web/hand-pose.js', 'web/tracking-metrics.js', 'web/recording.js',
+]
 RUNTIME_SOURCES={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in SOURCE_PATHS}
 RUNTIME_MODEL=hashlib.sha256((ROOT/'models/scene.xml').read_bytes()).hexdigest()
-async def run():
+async def run(app):
     # Absolute deadlines avoid losing a fraction of a millisecond every tick.
     # Catch up short scheduler delays, but never replay a long suspend backlog.
     deadline=time.perf_counter();window=deadline;steps=0
@@ -35,13 +41,30 @@ async def run():
             deadline+=robot.dt;steps+=1;caught+=1;now=time.perf_counter()
         if now-window>=1.:
             robot.physics_hz=steps/(now-window);window=now;steps=0
+        if caught:
+            # All subscribers see the newest completed physics tick. Catch-up
+            # steps coalesce and sending never delays the servo loop.
+            app.state.tick += 1
+            app.state.ready.set()
+            app.state.ready = asyncio.Event()
         await asyncio.sleep(max(0,deadline-time.perf_counter()))
 @asynccontextmanager
 async def lifespan(app):
-    task=asyncio.create_task(run())
+    app.state.tick = 0
+    app.state.ready = asyncio.Event()
+    task=asyncio.create_task(run(app))
     yield
     task.cancel()
 app=FastAPI(lifespan=lifespan)
+
+@app.middleware('http')
+async def revalidate_frontend(request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in ('/', '/index.html') or (not path.startswith('/deps/') and path.endswith(('.js', '.css'))):
+        response.headers['Cache-Control'] = 'no-cache'
+    return response
+
 @app.get('/api/model')
 def model():
     m=robot.model; meshes=[]
@@ -101,7 +124,7 @@ async def stop_recording(session:str,request:Request):
 
 @app.websocket('/ws')
 async def websocket(ws:WebSocket):
-    global control_owner
+    global control_owner, calibration_owner
     # Browser-local client only; prevents arbitrary websites commanding this process.
     if ws.headers.get('origin') not in ('http://127.0.0.1:8000','http://localhost:8000'):
         await ws.close(code=1008); return
@@ -109,29 +132,49 @@ async def websocket(ws:WebSocket):
     sent=0.
     async def receive():
         nonlocal sent
-        global control_owner
+        global control_owner, calibration_owner
         while True:
             msg=await ws.receive_json()
+            if control_owner not in (None, ws) or calibration_owner not in (None, ws):
+                continue
             if msg.get('type')=='reset':
-                robot.enabled=False;robot.cal=type(robot.cal)(robot.envelope);control_owner=None;continue
+                robot.enabled=False
+                robot.cal=type(robot.cal)(robot.envelope)
+                robot.pose_filter.reset()
+                robot.last_seen=0.
+                control_owner=calibration_owner=None
+                continue
             if msg.get('type')=='enable':
                 robot.enabled=bool(msg.get('value')) and robot.cal.ready and not robot.cal.active
                 control_owner=ws if robot.enabled else None
                 continue
             if msg.get('type')=='release':
                 if robot.cal.active:robot.cal.finish()
+                calibration_owner=None
+                continue
+            if msg.get('type')=='tracking_lost':
+                robot.last_seen=0.
                 continue
             if msg.get('type')!='pose':continue
             try:
                 p=np.asarray(msg['p'],float);r=np.asarray(msg['r'],float);g=float(msg['grip'])
                 if p.shape!=(3,) or r.shape!=(4,) or not np.all(np.isfinite(np.r_[p,r,g])) or np.linalg.norm(r)<.1:continue
-                robot.pose(p,r,g,bool(msg.get('clutch')),sample_time=float(msg['sent'])/1000 if msg.get('sent') else None)
-                sent=float(msg.get('sent',0))
+                stamp=float(msg.get('sent',0))
+                if not math.isfinite(stamp) or stamp<0 or (stamp and stamp<sent):
+                    continue
+                clutch=bool(msg.get('clutch'))
+                robot.pose(p,r,g,clutch,sample_time=stamp/1000 if stamp else None)
+                calibration_owner=ws if robot.cal.active else None
+                sent=stamp
             except (KeyError,TypeError,ValueError):continue
     async def send():
+        tick = -1
         while True:
+            if tick == app.state.tick:
+                await app.state.ready.wait()
+            tick = app.state.tick
             state=robot.state();state['sent']=sent
-            await ws.send_json(state);await asyncio.sleep(.005)
+            await ws.send_json(state)
     tasks=[asyncio.create_task(receive()),asyncio.create_task(send())]
     try:
         done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
@@ -140,6 +183,8 @@ async def websocket(ws:WebSocket):
     finally:
         if control_owner is ws:
             robot.enabled=False;control_owner=None
+        if calibration_owner is ws:
+            robot.cal.active=False;calibration_owner=None
         for t in tasks:t.cancel()
 app.mount('/deps',StaticFiles(directory=ROOT/'node_modules'),name='deps')
 app.mount('/',StaticFiles(directory=ROOT/'web',html=True),name='web')

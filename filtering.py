@@ -1,83 +1,123 @@
-"""Short tracking-noise filters; dynamics and jaw hysteresis stay independent."""
+"""Continuous pose smoothing and bounded jaw motion."""
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-class PoseFilter:
-    """Speed-adaptive One Euro filtering, using proper SO(3) rotation increments.
 
-    Low cutoff at rest; deliberate motion raises cutoff to avoid fixed-filter
-    delay. Derivatives are taken from raw samples, then low-pass filtered.
-    Reference: Casiez et al., CHI 2012, https://gery.casiez.net/1euro/
-    """
-    def __init__(self,min_cutoff=.3,beta=200.,derivative_cutoff=3.):
-        self.min_cutoff=min_cutoff;self.beta=beta;self.derivative_cutoff=derivative_cutoff
-        self.position=None;self.rotation=None;self.time=None
-        self.raw_position=None;self.raw_rotation=None;self.held_position=None;self.held_rotation=None
-        self.derivative=np.zeros(3);self.angular_derivative=np.zeros(3)
-        self.velocity=np.zeros(3);self.angular_velocity=np.zeros(3)
-        self.energy=0.;self.angular_energy=0.;self.motion_confidence=0.;self.angular_confidence=0.
-        self.axis_confidence=np.zeros(3);self.angular_axis_confidence=np.zeros(3)
-    @staticmethod
-    def alpha(cutoff,dt):return 1/(1+1/(2*np.pi*cutoff*dt))
-    def update(self,position,rotation,now):
-        position=np.asarray(position,float);rotation=np.asarray(rotation,float)
-        dt=now-self.time if self.time is not None else 0.
-        if self.position is None or dt<=0 or dt>.2:
-            self.position=position.copy();self.rotation=rotation.copy()
-            self.derivative[:]=0;self.angular_derivative[:]=0;self.velocity[:]=0;self.angular_velocity[:]=0
-            self.energy=0.;self.angular_energy=0.;self.motion_confidence=0.;self.angular_confidence=0.
-            self.axis_confidence[:]=0;self.angular_axis_confidence[:]=0
+def smoothstep(x):
+    x = np.clip(x, 0., 1.)
+    return x * x * (3. - 2. * x)
+
+
+class MotionFilter:
+    """Adapt to a large innovation or coherent motion without a sticky deadband."""
+
+    def __init__(self, noise, rest_tau):
+        self.noise = noise
+        self.rest_tau = rest_tau
+        self.reset()
+
+    def reset(self):
+        self.velocity = np.zeros(3)
+        self.energy = 0.
+        self.confidence = 0.
+        self.recent_increments = []
+
+    def update(self, delta, error, dt):
+        instant = delta / dt
+        speed = np.linalg.norm(instant)
+        preceding = max(0., float(self.velocity @ instant) / max(speed, 1e-9))
+        alpha = -np.expm1(-dt / .065)
+        self.velocity += alpha * (instant - self.velocity)
+        self.energy += alpha * (speed - self.energy)
+        coherent_speed = np.linalg.norm(self.velocity)
+        coherence = coherent_speed / max(self.energy, 1e-9)
+        consistent = smoothstep((coherence - .74) / .24)
+        motion = consistent * smoothstep((coherent_speed * dt / self.noise - .12) / .75)
+        innovation = smoothstep((np.linalg.norm(error) / self.noise - 3.2) / 1.8)
+        rest = -np.expm1(-dt / self.rest_tau)
+        self.recent_increments = [*self.recent_increments[-2:], speed * dt]
+        if len(self.recent_increments) == 3:
+            # When the observation is precise, even sub-millimeter changes
+            # can be followed quickly. No fixed displacement is ignored.
+            precision = smoothstep((1. - max(self.recent_increments) / self.noise) / .85)
+            rest += precision * (-np.expm1(-dt / .026) - rest)
+        self.confidence = float(motion)
+
+        # A forecast stops immediately on a reversal or a stationary sample.
+        # Keep the forecast out of the filter state so it cannot bias a hold.
+        along = max(0., float(self.velocity @ instant) / max(coherent_speed, 1e-9))
+        continuing = min(1., preceding / max(.4 * speed, 1e-9))
+        feedforward = self.velocity * motion * continuing * min(1., along / max(coherent_speed, 1e-9))
+        return rest + (.99 - rest) * max(motion, innovation), feedforward
+
+
+class PoseFilter:
+    def __init__(self):
+        self.translation = MotionFilter(noise=.002, rest_tau=.46)
+        self.attitude = MotionFilter(noise=np.deg2rad(.5), rest_tau=.28)
+        self.reset()
+
+    def reset(self):
+        self.position = self.rotation = self.time = None
+        self.raw_position = self.raw_rotation = None
+        self.translation.reset()
+        self.attitude.reset()
+        self.velocity = np.zeros(3)
+        self.angular_velocity = np.zeros(3)
+
+    @property
+    def motion_confidence(self):
+        return self.translation.confidence
+
+    def update(self, position, rotation, now):
+        position = np.asarray(position, float)
+        rotation = np.asarray(rotation, float)
+        dt = now - self.time if self.time is not None else 0.
+        if dt <= 0 or dt > .12:
+            self.reset()
+            self.position = position.copy()
+            self.rotation = rotation.copy()
         else:
-            derivative_alpha=self.alpha(self.derivative_cutoff,dt)
-            raw_velocity=(position-self.raw_position)/dt
-            self.derivative+=derivative_alpha*(raw_velocity-self.derivative)
-            self.energy+=derivative_alpha*(np.linalg.norm(raw_velocity)-self.energy)
-            coherence=np.linalg.norm(self.derivative)/max(self.energy,1e-9)
-            self.motion_confidence=float(np.clip((coherence-.65)/.25,0,1))
-            self.axis_confidence=np.full(3,self.motion_confidence)
-            raw_turn=Rotation.from_matrix(rotation@self.raw_rotation.T).as_rotvec()/dt
-            self.angular_derivative+=derivative_alpha*(raw_turn-self.angular_derivative)
-            self.angular_energy+=derivative_alpha*(np.linalg.norm(raw_turn)-self.angular_energy)
-            self.angular_confidence=float(np.clip((np.linalg.norm(self.angular_derivative)/max(self.angular_energy,1e-9)-.65)/.25,0,1))
-            self.angular_axis_confidence=np.full(3,self.angular_confidence)
-            linear_alpha=self.alpha(self.min_cutoff+self.beta*np.linalg.norm(self.derivative)*self.motion_confidence,dt)
-            angular_alpha=self.alpha(.7+12*np.linalg.norm(self.angular_derivative)*self.angular_confidence,dt)
-            old_position=self.position.copy();old_rotation=self.rotation.copy()
-            self.position+=linear_alpha*(position-self.position)
-            turn=Rotation.from_matrix(rotation@self.rotation.T).as_rotvec()
-            self.rotation=Rotation.from_rotvec(angular_alpha*turn).as_matrix()@self.rotation
-            velocity_alpha=self.alpha(8.,dt)
-            self.velocity+=velocity_alpha*((self.position-old_position)/dt-self.velocity)
-            filtered_turn=Rotation.from_matrix(self.rotation@old_rotation.T).as_rotvec()/dt
-            self.angular_velocity+=velocity_alpha*(filtered_turn-self.angular_velocity)
-        self.raw_position=position.copy();self.raw_rotation=rotation.copy();self.time=now
-        if self.held_position is None or dt<=0 or dt>.2:
-            self.held_position=self.position.copy();self.held_rotation=self.rotation.copy()
-        if self.motion_confidence>.4 or np.linalg.norm(self.position-self.held_position)>.001:
-            self.held_position=self.position.copy()
-        if self.angular_confidence>.4 or Rotation.from_matrix(self.rotation@self.held_rotation.T).magnitude()>np.deg2rad(.25):
-            self.held_rotation=self.rotation.copy()
-        return self.held_position.copy(),self.held_rotation.copy()
+            error = position - self.position
+            gain, self.velocity = self.translation.update(position - self.raw_position, error, dt)
+            self.position += gain * error
+            error = Rotation.from_matrix(rotation @ self.rotation.T).as_rotvec()
+            delta = Rotation.from_matrix(rotation @ self.raw_rotation.T).as_rotvec()
+            gain, self.angular_velocity = self.attitude.update(delta, error, dt)
+            self.rotation = Rotation.from_rotvec(gain * error).as_matrix() @ self.rotation
+        self.raw_position = position.copy()
+        self.raw_rotation = rotation.copy()
+        self.time = now
+        return self.position.copy(), self.rotation.copy()
+
 
 class GripperFilter:
     def __init__(self):
-        self.smoothed=0.;self.held=0.;self.position=0.
-        self.previous_raw=0.;self.derivative=0.;self.energy=0.
-    def update(self,openness,dt):
-        openness=float(np.clip(openness,0,1))
-        derivative=(openness-self.previous_raw)/dt;self.previous_raw=openness
-        alpha=1-np.exp(-dt/.05)
-        self.derivative+=alpha*(derivative-self.derivative);self.energy+=alpha*(abs(derivative)-self.energy)
-        coherence=abs(self.derivative)/max(self.energy,1e-9)
-        confidence=float(np.clip((coherence-.8)/.2,0,1))
-        tau=.06*(1-confidence)+.01*confidence
-        deadband=.03*(1-confidence)+.01*confidence
-        self.smoothed+=(1-np.exp(-dt/tau))*(openness-self.smoothed)
-        # Schmitt-style tracking deadband AFTER filtering suppresses chatter
-        # without turning the continuous opening command into a binary gesture.
-        if abs(self.smoothed-self.held)>deadband:self.held=self.smoothed
-        if openness<=.01 and self.smoothed<.03:self.held=0.
-        if openness>=.99 and self.smoothed>.97:self.held=1.
-        target=self.held*.025
-        self.position+=np.clip(target-self.position,-.08*dt,.08*dt)
+        self.smoothed = 0.
+        self.intermediate = 0.
+        self.position = 0.
+        self.previous_raw = 0.
+        self.derivative = 0.
+        self.energy = 0.
+        self.still_time = 0.
+
+    def update(self, openness, dt):
+        openness = float(np.clip(openness, 0, 1))
+        delta = openness - self.previous_raw
+        derivative = delta / dt
+        self.still_time = self.still_time + dt if abs(delta) < .001 else 0.
+        self.previous_raw = openness
+        alpha = -np.expm1(-dt / .065)
+        self.derivative += alpha * (derivative - self.derivative)
+        self.energy += alpha * (abs(derivative) - self.energy)
+        coherence = abs(self.derivative) / max(self.energy, 1e-9)
+        motion = smoothstep((coherence - .68) / .29)
+        gain = smoothstep((abs(self.derivative) - .08) / .32) * motion
+        quiet = smoothstep((self.still_time - .055) / .050)
+        slow_tau = .13 * (1. - quiet) + .026 * quiet
+        tau = slow_tau * (1. - gain) + .004 * gain
+        response = -np.expm1(-dt / tau)
+        self.intermediate += response * (openness - self.intermediate)
+        self.smoothed += response * (self.intermediate - self.smoothed)
+        self.position += np.clip(self.smoothed * .025 - self.position, -.08 * dt, .08 * dt)
         return self.position
