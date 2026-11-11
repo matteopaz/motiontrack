@@ -56,20 +56,16 @@ class ReachEnvelope:
         self.faces=ConvexHull(self.directions).simplices
         self.description['faces']=self.faces.tolist()
         self.vertices=self.directions*self.radii[:,None]
-        self.inverses=[]
-        for face in self.faces:
-            try:self.inverses.append(np.linalg.inv(self.vertices[face].T))
-            except np.linalg.LinAlgError:self.inverses.append(None)
+        triangles = np.swapaxes(self.vertices[self.faces], 1, 2)
+        self.inverses = np.linalg.inv(triangles[np.abs(np.linalg.det(triangles)) > 1e-12])
     def radius(self,direction):
         direction=np.asarray(direction,float)
         if np.linalg.norm(direction)<1e-9:return float(np.min(self.radii))
         direction=direction/np.linalg.norm(direction)
-        hits=[]
-        for inv in self.inverses:
-            if inv is None:continue
-            weights=inv@direction
-            if np.all(weights>=-1e-9) and weights.sum()>0:hits.append(1/weights.sum())
-        return min(hits) if hits else float(np.min(self.radii))
+        weights = self.inverses @ direction
+        totals = weights.sum(axis=1)
+        hits = totals[(weights >= -1e-9).all(axis=1) & (totals > 0)]
+        return float(1 / hits.max()) if hits.size else float(np.min(self.radii))
     @classmethod
     def load(cls,model,path):
         path=Path(path)
@@ -80,3 +76,50 @@ class ReachEnvelope:
             if desc.get('signature')==signature:return cls(desc)
         desc=build_envelope(model);desc['signature']=signature
         path.write_text(json.dumps(desc,indent=2)+'\n');return cls(desc)
+
+
+class FrontWorkspace:
+    """The existing position envelope cut at the front plane, X = 0."""
+
+    def __init__(self, envelope):
+        self.envelope = envelope
+        self.center = envelope.center
+        vertices = envelope.vertices + self.center
+        clipped = []
+        faces = []
+        for face in envelope.faces:
+            triangle = vertices[face]
+            polygon = []
+            for previous, current in zip(np.roll(triangle, 1, axis=0), triangle):
+                if (previous[0] >= 0) != (current[0] >= 0):
+                    crossing = previous + (current - previous) * (-previous[0] / (current[0] - previous[0]))
+                    crossing[0] = 0.
+                    polygon.append(crossing)
+                if current[0] >= 0:
+                    polygon.append(current)
+            start = len(clipped)
+            clipped.extend(polygon)
+            faces.extend((start, start + i, start + i + 1) for i in range(1, len(polygon) - 1))
+        points = np.asarray(clipped)
+        self.lower = points.min(axis=0)
+        self.upper = points.max(axis=0)
+        self.description = {
+            'center': self.center.tolist(), 'lower': self.lower.tolist(), 'upper': self.upper.tolist(),
+            'vertices': points.tolist(), 'faces': faces,
+        }
+
+    def radius(self, direction):
+        limit = self.envelope.radius(direction)
+        if direction[0] < 0:
+            limit = min(limit, self.center[0] / -direction[0])
+        return limit
+
+    def limit(self, position):
+        offset = np.asarray(position) - self.center
+        distance = np.linalg.norm(offset)
+        if distance <= 1e-9:
+            return self.center.copy()
+        direction = offset / distance
+        bounded = self.center + direction * min(distance, self.radius(direction))
+        bounded[0] = max(0., bounded[0])
+        return bounded

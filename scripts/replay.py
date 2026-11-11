@@ -13,14 +13,18 @@ def analyze(folder,simulate=False):
  errors=[np.linalg.norm(np.array(e['state']['target'])-e['state']['tcp']) for e in robot]
  summary=dict(session=meta['session'],video=str(folder/meta['video']),video_bytes=(folder/meta['video']).stat().st_size if (folder/meta['video']).exists() else 0,closed=meta['closed'],tracking_frames=len(tracking),hand_detected_frames=sum(bool(e.get('landmarks')) for e in tracking),robot_samples=len(robot),input_commands=sum(e['type']=='input' for e in events),inference_ms_p50=float(np.median([e['inference_ms'] for e in tracking])) if tracking else None,position_error_m_p95=float(np.percentile(errors,95)) if errors else None)
  if simulate:
-  from control import Controller,Calibration
+  from control import Controller
+  from calibration import BoxCalibration
   c=Controller();initial=meta['details'].get('initial_state',{})
   for name in ['qpos','qvel','ctrl']:
    if name in initial:getattr(c.data,name)[:]=initial[name]
   if 'target' in initial:c.target=np.array(initial['target'])
   if 'rotation' in initial:c.rotation=np.array(initial['rotation']).reshape(3,3)
   calibration=meta['details'].get('calibration',{})
-  if calibration.get('center') is not None:
+  if calibration.get('mode')=='box':
+   c.cal=BoxCalibration.fit(calibration['anchors'], c.front_workspace)
+   c.calibration_hand=calibration.get('hand')
+  elif calibration.get('center') is not None:
    c.cal.center=np.array(calibration['center']);c.cal.radius=calibration['radius'];c.cal.ready=calibration['ready'];c.cal.active=calibration['active']
   import mujoco
   mujoco.mj_forward(c.model,c.data)
@@ -32,12 +36,24 @@ def analyze(folder,simulate=False):
    elapsed=e.get('browser_ms',base)-base
    if e['type']=='input':
     cmd=e['command'];kind=cmd['type']
-    if kind=='pose':c.pose(cmd['p'],cmd['r'],cmd['grip'],cmd.get('clutch',False),sample_time=cmd.get('sent',0)/1000 or None);last_pose_ms=elapsed
-    elif kind=='enable':c.enabled=bool(cmd['value']) and c.cal.ready
+    if kind=='pose':
+     accepted=c.pose(cmd['p'],cmd['r'],cmd['grip'],cmd.get('clutch',False),sample_time=cmd.get('sent',0)/1000 or None,hand=cmd.get('hand'))
+     last_pose_ms=elapsed if accepted else -1e9
+    elif kind=='enable':c.enabled=bool(cmd['value']) and c.cal.ready and not c.calibrating
+    elif kind=='calibration_start':
+     c.start_guided_calibration()
+     last_pose_ms=-1e9
+    elif kind=='calibration_cancel':
+     c.cancel_guided_calibration()
+     last_pose_ms=-1e9
+    elif kind=='calibration_fit':
+     c.fit_guided_calibration(cmd.get('anchors'),cmd.get('hand'))
     elif kind=='release':
      if c.cal.active:c.cal.finish()
     elif kind=='tracking_lost':last_pose_ms=-1e9
-    elif kind=='reset':c.enabled=False;c.cal=Calibration(c.envelope)
+    elif kind=='reset':
+     c.reset_calibration()
+     last_pose_ms=-1e9
    if e['type']=='robot':
     expected=max(0,e['state'].get('sim_time',sim_origin+elapsed/1000)-sim_origin)
     while c.data.time+c.dt/2<expected:

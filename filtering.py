@@ -2,6 +2,9 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+JAW_TRAVEL = .025
+JAW_SPEED = .08
+
 
 def smoothstep(x):
     x = np.clip(x, 0., 1.)
@@ -119,5 +122,17 @@ class GripperFilter:
         response = -np.expm1(-dt / tau)
         self.intermediate += response * (openness - self.intermediate)
         self.smoothed += response * (self.intermediate - self.smoothed)
-        self.position += np.clip(self.smoothed * .025 - self.position, -.08 * dt, .08 * dt)
+        self.position += np.clip(self.smoothed * JAW_TRAVEL - self.position,
+                                 -JAW_SPEED * dt, JAW_SPEED * dt)
         return self.position
+
+
+def synchronize_jaws(position, velocity, previous, dt):
+    """Project the two opposed jaw slides onto their shared stroke."""
+    previous = min(JAW_TRAVEL, max(0., previous))
+    travel = JAW_SPEED * dt
+    lower = max(0., previous - travel)
+    upper = min(JAW_TRAVEL, previous + travel)
+    common = min(upper, max(lower, .5 * (position[0] + position[1])))
+    position[:] = common
+    velocity[:] = (common - previous) / dt

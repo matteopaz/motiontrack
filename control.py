@@ -5,9 +5,10 @@ import numpy as np
 import mujoco
 import mink
 from scipy.spatial.transform import Rotation
-from workspace import ReachEnvelope
-from filtering import PoseFilter,GripperFilter
+from workspace import FrontWorkspace, ReachEnvelope
+from filtering import PoseFilter,GripperFilter,synchronize_jaws
 from ik import RobustIK,TwistTask,WristReach
+from calibration import BoxCalibration, CalibrationError
 
 class Calibration:
     def __init__(self,envelope=None):
@@ -65,7 +66,12 @@ class Controller:
         self.ik=RobustIK(self.model)
         self.wrist_reach = WristReach(self.model, self.data)
         self.envelope=ReachEnvelope.load(self.model,Path(__file__).parent/'models/workspace.json')
+        self.front_workspace = FrontWorkspace(self.envelope)
         self.cal=Calibration(self.envelope); self.target=self.data.site('tcp').xpos.copy()
+        self.guided_calibrating = False
+        self.calibration_hand = None
+        self.calibration_attempt = 0
+        self.calibration_error = None
         self.rotation=self.data.site('tcp').xmat.reshape(3,3).copy()
         self.goal = self.target.copy()
         self.goal_rotation = self.rotation.copy()
@@ -84,6 +90,54 @@ class Controller:
         self.pid={name:np.zeros(3) for name in ('p','i','d','f','command')}
         self.control_active=False;self.physics_hz=0.
         self.sent=0.; self.last_seen=0.; self.enabled=False; self.grip=0.; self.ms=0.; self.error=None
+
+    @property
+    def calibrating(self):
+        return self.guided_calibrating or self.cal.active
+
+    def reset_calibration(self):
+        self.cancel_guided_calibration()
+        self.cal = Calibration(self.envelope)
+        self.calibration_hand = None
+
+    def start_guided_calibration(self):
+        self.enabled = False
+        self.last_seen = 0.
+        self.cal.active = False
+        self.guided_calibrating = True
+        self.calibration_error = None
+
+    def cancel_guided_calibration(self):
+        self.enabled = False
+        self.last_seen = 0.
+        self.guided_calibrating = False
+        self.calibration_error = None
+        self.pose_filter.reset()
+
+    def fit_guided_calibration(self, anchors, hand=None):
+        if not self.guided_calibrating:
+            return False
+        self.calibration_attempt += 1
+        try:
+            fitted = BoxCalibration.fit(anchors, self.front_workspace)
+        except CalibrationError as exc:
+            self.calibration_error = {'step': exc.step, 'message': str(exc)}
+            return False
+        self.cal = fitted
+        self.calibration_hand = hand if hand in ('Left', 'Right') else None
+        self.cancel_guided_calibration()
+        return True
+
+    def calibration_description(self):
+        if isinstance(self.cal, BoxCalibration):
+            return {**self.cal.description(), 'hand': self.calibration_hand}
+        return {
+            'mode': 'radial',
+            'center': self.cal.center.tolist() if self.cal.center is not None else None,
+            'radius': self.cal.radius,
+            'ready': self.cal.ready,
+            'active': self.cal.active,
+        }
 
     def update_posture(self, position_error, angle_error):
         if self.reroute is not None:
@@ -112,8 +166,15 @@ class Controller:
                 self.reroute = (reference, self.goal.copy(), self.goal_rotation.copy())
         return self.reference_posture
 
-    def pose(self,p,r,grip,clutch,sample_time=None):
+    def pose(self,p,r,grip,clutch,sample_time=None,hand=None):
+        if self.guided_calibrating:
+            return False
+        if hand and self.calibration_hand and hand != self.calibration_hand:
+            self.last_seen = 0.
+            return False
         if clutch:
+            if isinstance(self.cal, BoxCalibration):
+                self.reset_calibration()
             if not self.cal.active:
                 self.cal.begin(p)
                 self.pose_filter.reset()
@@ -122,6 +183,8 @@ class Controller:
             self.cal.finish()
         if self.cal.ready:
             target=self.cal.map(p);rotation=Rotation.from_quat(r).as_matrix()
+            if isinstance(self.cal, BoxCalibration):
+                rotation = self.cal.map_rotation(rotation)
             self.raw_target=target.copy();self.raw_rotation=rotation.copy()
             self.input_frame_ms=sample_time*1000 if sample_time is not None else 0.
             self.target,self.rotation=self.pose_filter.update(target,rotation,sample_time if sample_time is not None else time.monotonic())
@@ -129,10 +192,11 @@ class Controller:
             self.angular_feedforward = self.pose_filter.angular_velocity.copy()
             self.grip=float(np.clip(grip,0,1))
         self.last_seen=time.monotonic()
+        return True
     def step(self):
         start=time.perf_counter()
         age = time.monotonic() - self.last_seen
-        live = self.enabled and self.cal.ready and not self.cal.active and age < self.tracking_timeout
+        live = self.enabled and self.cal.ready and not self.calibrating and age < self.tracking_timeout
         self.control_active=bool(live)
         if live:
             self.config.update(self.data.qpos)
@@ -140,6 +204,8 @@ class Controller:
             actual_rotation = self.data.site('tcp').xmat.reshape(3,3)
             self.goal, self.goal_rotation, self.wrist_correction = self.wrist_reach.project(
                 self.target, self.rotation, actual, actual_rotation)
+            if isinstance(self.cal, BoxCalibration):
+                self.goal = self.front_workspace.limit(self.goal)
             e = self.goal - actual
             mujoco.mj_objectVelocity(self.model, self.data, mujoco.mjtObj.mjOBJ_SITE,
                                      self.task.site, self.measured_twist, 0)
@@ -190,7 +256,12 @@ class Controller:
             self.stall_time = 0.
             for vector in self.pid.values():vector[:]=0
         self.data.qfrc_applied[:]=self.data.qfrc_bias
+        previous_jaw = .5 * (self.data.qpos[7] + self.data.qpos[8])
         mujoco.mj_step(self.model,self.data)
+        # Retain the common motion of the two simulated slides, including
+        # contact response. Project out their differential motion without
+        # injecting a soft equality force into the arm's velocity servo.
+        synchronize_jaws(self.data.qpos[7:], self.data.qvel[7:], previous_jaw, self.dt)
         # mj_step leaves derived Cartesian geometry at the pre-integration pose.
         # Refresh before the next feedback/IK solve and before publishing state.
         mujoco.mj_forward(self.model,self.data)
@@ -203,8 +274,8 @@ class Controller:
         return geoms
     def motion_status(self):
         if self.error:return 'HOLD: controller error'
-        if self.cal.active:return 'HOLD: calibrating (release Space when done)'
-        if not self.cal.ready:return 'HOLD: calibrate with Space first'
+        if self.calibrating:return 'HOLD: calibrating'
+        if not self.cal.ready:return 'HOLD: calibrate first'
         if not self.enabled:return 'HOLD: click Enable control'
         if time.monotonic()-self.last_seen>=self.tracking_timeout:return 'HOLD: hand tracking lost'
         if self.ik.status!='QP':return 'RUNNING: IK '+self.ik.status
@@ -216,11 +287,11 @@ class Controller:
         if self.wrist_correction > .05:
             return 'RUNNING: wrist reach limited'
         return 'RUNNING: following hand'
-    def state(self):
+    def state(self, *, include_geoms=True):
         tcp = self.data.site('tcp')
         return {
             'sim_time': float(self.data.time),
-            'geoms': self.scene(),
+            **({'geoms': self.scene()} if include_geoms else {}),
             'tcp': tcp.xpos.tolist(),
             'tcp_rotation': tcp.xmat.tolist(),
             'qpos': self.data.qpos.tolist(),
@@ -250,8 +321,14 @@ class Controller:
             'output_radius': .95 * self.cal.last_limit,
             'reach_limit': self.cal.last_limit,
             'calibration_center': self.cal.center.tolist() if self.cal.center is not None else None,
-            'calibrating': self.cal.active,
+            'calibrating': self.calibrating,
             'calibrated': self.cal.ready,
+            'calibration': {
+                'mode': 'box' if isinstance(self.cal, BoxCalibration) else 'radial',
+                'hand': self.calibration_hand,
+            },
+            'calibration_attempt': self.calibration_attempt,
+            'calibration_error': self.calibration_error,
             'radius': self.cal.radius,
             'enabled': self.enabled,
             'control_active': self.control_active,

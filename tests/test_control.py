@@ -44,6 +44,12 @@ def test_api():
   assert client.get('/api/health').json()['engine']=='MuJoCo'
   assert len(client.get('/api/model').json()['meshes'])>0
   assert client.get('/').status_code==200
+  assert client.get('/hand').status_code==200
+  assert set(client.get('/api/model?view=hand').json())=={'control_workspace'}
+  with client.websocket_connect('/ws?view=hand',headers={'origin':'http://localhost:8000'}) as hand:
+   state=hand.receive_json()
+   assert len(state['tcp'])==3 and len(state['tcp_rotation'])==9
+   assert 'geoms' not in state and len(state['qpos'])>=9
   with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as ws:
    ws.send_json({'type':'pose','p':[0,0,0],'r':[0,0,0,1],'grip':1,'clutch':True})
    state=ws.receive_json()
@@ -103,3 +109,48 @@ def test_observer_disconnect_does_not_pause_the_controlling_page():
    for _ in range(100):
     if not owner.receive_json()['enabled']:break
    assert not client.get('/api/state').json()['enabled']
+
+def test_guided_calibration_retries_then_installs_box_without_enabling():
+ from fastapi.testclient import TestClient
+ from server import app
+
+ center=np.array([-.55,0.,0.])
+ palm_down=[2**-.5,2**-.5,0.,0.]
+ offsets={
+  'center':[0,0,0], 'left':[0,.16,0], 'right':[0,-.14,0],
+  'up':[0,0,.14], 'down':[0,0,-.12], 'near':[-.15,0,0], 'far':[.17,0,0],
+ }
+ anchors={name:{'p':(center+offset).tolist(),'r':palm_down} for name,offset in offsets.items()}
+ with TestClient(app) as client:
+  with client.websocket_connect('/ws',headers={'origin':'http://localhost:8000'}) as ws:
+   def until(predicate):
+    for _ in range(100):
+     state=ws.receive_json()
+     if predicate(state):
+      return state
+    raise AssertionError('calibration state did not update')
+   ws.send_json({'type':'reset'})
+   ws.send_json({'type':'calibration_start'})
+   state=until(lambda s:s['calibration_owner'] and s['calibrating'])
+   attempt=state['calibration_attempt']
+   ws.send_json({'type':'calibration_fit','anchors':{}})
+   state=until(lambda s:s['calibration_attempt']>attempt)
+   assert state['calibration_error']['step']=='center'
+   assert state['calibrating'] and not state['enabled']
+   ws.send_json({'type':'calibration_fit','anchors':anchors,'hand':'Right'})
+   state=until(lambda s:s['calibrated'] and s['calibration']['mode']=='box')
+   assert not state['enabled'] and not state['calibration_owner'] and not state['calibration_error']
+   ws.send_json({'type':'enable','value':True})
+   pose={'type':'pose','p':center.tolist(),'r':palm_down,'grip':.5,'sent':10.}
+   ws.send_json({**pose,'hand':'Left'})
+   state=until(lambda s:s['sent']==10.)
+   assert not state['tracking'] and not state['enabled']
+   ws.send_json({**pose,'hand':'Right','sent':20.})
+   state=until(lambda s:s['tracking'])
+   assert np.allclose(state['raw_target'], client.get('/api/model?view=hand').json()['control_workspace']['center'])
+   ws.send_json({'type':'calibration_start'})
+   until(lambda s:s['calibrating'])
+   ws.send_json({'type':'calibration_cancel'})
+   assert until(lambda s:not s['calibrating'])['calibration']['mode']=='box'
+   ws.send_json({'type':'reset'})
+   until(lambda s:not s['calibrated'])

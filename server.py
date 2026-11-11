@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
+from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from recording import RecordingStore
 import hashlib
 from fastapi.staticfiles import StaticFiles
 from control import Controller
+from calibration import BoxCalibration
 from resume import restore
 ROOT=Path(__file__).parent
 robot=Controller()
@@ -20,8 +22,9 @@ recordings=RecordingStore(ROOT/'recordings')
 # Snapshot hashes once: editing files during development must not mislabel a
 # running controller's recordings with source/model versions it has not loaded.
 SOURCE_PATHS = [
-    'server.py', 'control.py', 'filtering.py', 'ik.py', 'resume.py', 'scripts/model.py',
-    'web/app.js', 'web/tracker.js', 'web/frames.js', 'web/hand-position.js',
+    'server.py', 'control.py', 'calibration.py', 'workspace.py', 'filtering.py', 'ik.py', 'resume.py', 'scripts/model.py',
+    'web/index.html', 'web/style.css', 'web/app.js', 'web/calibration-capture.js', 'web/mesh-hand.js',
+    'web/tracker.js', 'web/frames.js', 'web/hand-position.js',
     'web/hand-orientation.js', 'web/hand-pose.js', 'web/tracking-metrics.js', 'web/recording.js',
 ]
 RUNTIME_SOURCES={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in SOURCE_PATHS}
@@ -61,17 +64,26 @@ app=FastAPI(lifespan=lifespan)
 async def revalidate_frontend(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path in ('/', '/index.html') or (not path.startswith('/deps/') and path.endswith(('.js', '.css'))):
+    if path in ('/', '/hand', '/hand/', '/index.html') or (not path.startswith('/deps/') and path.endswith(('.js', '.css'))):
         response.headers['Cache-Control'] = 'no-cache'
     return response
 
+@app.get('/hand', include_in_schema=False)
+@app.get('/hand/', include_in_schema=False)
+def hand_view():
+    return FileResponse(ROOT/'web/index.html')
+
 @app.get('/api/model')
-def model():
+def model(view: str = 'robot'):
+    bounds = robot.front_workspace.description
+    if view == 'hand':
+        return {'control_workspace': bounds}
     m=robot.model; meshes=[]
     for i in range(m.nmesh):
         a=m.mesh_vertadr[i]; n=m.mesh_vertnum[i]; f=m.mesh_faceadr[i]; k=m.mesh_facenum[i]
         meshes.append(dict(vertices=m.mesh_vert[a:a+n].ravel().tolist(),faces=m.mesh_face[f:f+k].ravel().tolist()))
-    return dict(meshes=meshes,geoms=robot.scene(),workspace=robot.envelope.description)
+    return dict(meshes=meshes, geoms=robot.scene(), workspace=robot.envelope.description,
+                control_workspace=bounds)
 @app.get('/api/health')
 def health():return {'ok':True,'engine':'MuJoCo','dt':robot.dt}
 @app.get('/api/state')
@@ -89,8 +101,8 @@ async def start_recording(request:Request):
     details['sources']=RUNTIME_SOURCES.copy()
     details['control_dt']=robot.dt
     details['actuator_units']={'arm':'joint velocity rad/s','gripper':'jaw displacement m'}
-    details['initial_state']={k:v for k,v in robot.state().items() if k!='geoms'}
-    details['calibration']=dict(center=robot.cal.center.tolist() if robot.cal.center is not None else None,radius=robot.cal.radius,ready=robot.cal.ready,active=robot.cal.active)
+    details['initial_state'] = robot.state(include_geoms=False)
+    details['calibration'] = robot.calibration_description()
     try:return await run_in_threadpool(recordings.create,details)
     except ValueError as exc:raise HTTPException(400,str(exc))
 
@@ -130,32 +142,50 @@ async def websocket(ws:WebSocket):
         await ws.close(code=1008); return
     await ws.accept()
     sent=0.
+    include_geoms = ws.query_params.get('view') != 'hand'
     async def receive():
         nonlocal sent
         global control_owner, calibration_owner
         while True:
             msg=await ws.receive_json()
+            if not isinstance(msg, dict):
+                continue
             if control_owner not in (None, ws) or calibration_owner not in (None, ws):
                 continue
-            if msg.get('type')=='reset':
-                robot.enabled=False
-                robot.cal=type(robot.cal)(robot.envelope)
-                robot.pose_filter.reset()
-                robot.last_seen=0.
+            kind = msg.get('type')
+            if kind == 'reset':
+                robot.reset_calibration()
                 control_owner=calibration_owner=None
                 continue
-            if msg.get('type')=='enable':
-                robot.enabled=bool(msg.get('value')) and robot.cal.ready and not robot.cal.active
+            if kind == 'calibration_start':
+                robot.start_guided_calibration()
+                control_owner = None
+                calibration_owner = ws
+                continue
+            if kind == 'calibration_cancel':
+                if robot.guided_calibrating and calibration_owner is ws:
+                    robot.cancel_guided_calibration()
+                    calibration_owner = None
+                continue
+            if kind == 'calibration_fit':
+                if calibration_owner is ws and robot.fit_guided_calibration(msg.get('anchors'), msg.get('hand')):
+                    calibration_owner = None
+                continue
+            if kind == 'enable':
+                fresh = time.monotonic() - robot.last_seen < robot.tracking_timeout
+                robot.enabled = (bool(msg.get('value')) and robot.cal.ready and not robot.calibrating
+                                 and (fresh or not isinstance(robot.cal, BoxCalibration)))
                 control_owner=ws if robot.enabled else None
                 continue
-            if msg.get('type')=='release':
-                if robot.cal.active:robot.cal.finish()
-                calibration_owner=None
+            if kind == 'release':
+                if robot.cal.active:
+                    robot.cal.finish()
+                    calibration_owner = None
                 continue
-            if msg.get('type')=='tracking_lost':
+            if kind == 'tracking_lost':
                 robot.last_seen=0.
                 continue
-            if msg.get('type')!='pose':continue
+            if kind != 'pose':continue
             try:
                 p=np.asarray(msg['p'],float);r=np.asarray(msg['r'],float);g=float(msg['grip'])
                 if p.shape!=(3,) or r.shape!=(4,) or not np.all(np.isfinite(np.r_[p,r,g])) or np.linalg.norm(r)<.1:continue
@@ -163,8 +193,8 @@ async def websocket(ws:WebSocket):
                 if not math.isfinite(stamp) or stamp<0 or (stamp and stamp<sent):
                     continue
                 clutch=bool(msg.get('clutch'))
-                robot.pose(p,r,g,clutch,sample_time=stamp/1000 if stamp else None)
-                calibration_owner=ws if robot.cal.active else None
+                robot.pose(p, r, g, clutch, sample_time=stamp/1000 if stamp else None, hand=msg.get('hand'))
+                calibration_owner = ws if robot.calibrating else None
                 sent=stamp
             except (KeyError,TypeError,ValueError):continue
     async def send():
@@ -173,7 +203,8 @@ async def websocket(ws:WebSocket):
             if tick == app.state.tick:
                 await app.state.ready.wait()
             tick = app.state.tick
-            state=robot.state();state['sent']=sent
+            state=robot.state(include_geoms=include_geoms);state['sent']=sent
+            state['calibration_owner'] = calibration_owner is ws
             await ws.send_json(state)
     tasks=[asyncio.create_task(receive()),asyncio.create_task(send())]
     try:
@@ -184,6 +215,8 @@ async def websocket(ws:WebSocket):
         if control_owner is ws:
             robot.enabled=False;control_owner=None
         if calibration_owner is ws:
+            if robot.guided_calibrating:
+                robot.cancel_guided_calibration()
             robot.cal.active=False;calibration_owner=None
         for t in tasks:t.cancel()
 app.mount('/deps',StaticFiles(directory=ROOT/'node_modules'),name='deps')

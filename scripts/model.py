@@ -19,11 +19,10 @@ for name in ['gripper','left','right']:
  E.SubElement(r.find('contact'),'exclude',body1='link7',body2=name)
 for name in ['left','right']:
  E.SubElement(r.find('contact'),'exclude',body1='link6',body2=name)
-# The generic parallel gripper has mechanically synchronized jaws.
-# Their faces have clearance at the closed stop. A link impact can push a
-# soft slide stop past zero, where jaw-to-jaw contact can trap both sliders.
+# Controller.step projects the two slides onto a shared stroke. The soft
+# joint equality can kick the jaws when the arm velocity drives accelerate.
+# Exclude jaw-to-jaw contact so a transient slide excursion cannot wedge them.
 E.SubElement(r.find('contact'),'exclude',body1='left',body2='right')
-E.SubElement(E.SubElement(r,'equality'),'joint',joint1='left',joint2='right',polycoef='0 1 0 0 0')
 # DiffIK outputs joint velocities directly; avoid a second position servo
 # integrating tiny targets and fighting the Cartesian controller.
 for actuator in list(r.find('actuator'))[:7]:

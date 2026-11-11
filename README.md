@@ -20,12 +20,15 @@ npm start
 
 Open http://127.0.0.1:8000 in a browser with WebGL, webcam access, and `requestVideoFrameCallback`. All runtime assets are served locally, including the hand model and WASM. The checkout already contains the downloaded model. To restore robot source, clone `https://github.com/google-deepmind/mujoco_menagerie` into `vendor/menagerie` and check out `f3b6013629c7b94f8ee93fd977b161fa8350f9bc` (only `kuka_iiwa_14` is needed).
 
-1. Start camera. Face it with one hand visible, initially palm toward the camera.
-2. Hold **Space**. The first reliable pose sets the center and selects the hand for that calibration. Sweep your comfortable reach in all three dimensions, then release. Calibration needs at least 4 cm of estimated travel. Hold Space again to switch hands.
-3. Select **Enable control**. The keydown position maps to workspace center `(0.35, 0, 0.60)` m. Your calibrated edge maps to 95% of the iiwa’s solved position reach along each ray. Pushing toward the laptop moves the robot forward; moving your hand to your right moves the robot right. Open fingers open the parallel jaws; a fist closes them. The normal pointing out of your palm sets tool +Z (from the gripper base along its parallel fingers): palm down points the gripper down. Wrist-to-middle-finger direction sets tool +Y and the remaining axis sets jaw opening. Both anatomical hands use this convention; only the displayed video is mirrored.
-4. **Esc**, Stop, camera off, window blur, or tab hiding pauses control. Tracking loss holds the jaw setpoint and stops arm commands. The engine times out after 120 ms without a fresh pose. Recalibrating also pauses motion.
+1. Start the camera and choose **Calibrate**. Face the laptop with one whole hand visible.
+2. Hold your hand at a comfortable center with an open hand. Start palm down, then lift your fingertips about 45° so the laptop can see your palm. When the pose is ready, press **Space** or choose **Capture**. This pose sets the center, the hand to track, and the palm-down reference.
+3. Follow the prompts for **left**, **right**, **up**, **down**, **near** (toward your chest), and **far** (toward the laptop). Reach comfortably in the prompted direction and keep the other two coordinates near center. Keep the same wrist tilt as at center and hold each pose briefly before capturing it. The app prompts you to recapture a pose if the fit needs more separation or straighter motion.
+4. After calibration succeeds, bring your hand to center and select **Enable control**. Moving toward the laptop commands the far side of the robot's workspace, and moving right commands the robot's right. Your tilted reference pose points the gripper straight down. Opening your hand opens the jaws, and making a fist closes them. Recalibrate if you move the camera, change your seating position, or switch hands.
+5. **Esc**, **Stop**, camera off, window blur, or tab hiding pauses control. Tracking loss holds the jaw setpoint and stops arm commands. The engine times out after 120 ms without a fresh pose. Recalibration pauses motion until you enable control again.
 
 ## Interface
+
+Open [/hand](http://127.0.0.1:8000/hand) for the articulated mesh hand. It uses the same calibration, servo, and workspace box. The palm follows the simulated tool pose and the fingers curl with the simulated jaw opening. Switch views using the link in the HUD.
 
 Two edge-to-edge panes: mirrored camera with skeleton/bounding box overlay, and MuJoCo simulation. Controls, calibration status and timing stats live in the top-right monospace HUD. There are no header, cards, or separate control panels. The default simulation camera represents your eye position with the robot ahead and to your right: behind the base (−X), slightly on its left (+Y), and above it (+Z). Robot +X points away from you, +Y to your left, and +Z up; orbit dragging remains available.
 
@@ -33,9 +36,9 @@ The sim overlays the geometric position error (TCP → target, in meters), a cha
 
 ## Control
 
-**Hand pose.** The calibrated perspective fit uses a fixed palm scale to reduce frame-to-frame depth jumps. Low-confidence landmarks and unexpected handedness are rejected. A plausible motion proceeds on the current frame. An implausible jump requires confirmation on the next frame. The calibration radius uses the largest sustained reach across three-frame windows. Position, rotation, and jaw smoothing respond continuously to small movements and adapt to coherent motion. The servo uses feedforward during consistent motion and suppresses it on reversal or stale input.
+**Hand pose.** The perspective fit uses a fixed palm scale to reduce frame-to-frame depth jumps. Low-confidence landmarks and unexpected handedness are rejected. A plausible motion proceeds on the current frame. An implausible jump requires confirmation on the next frame. Calibration captures use a short window of fresh, steady poses. Position, rotation, and jaw smoothing respond continuously to small movements and adapt to coherent motion. The servo uses feedforward during consistent motion and suppresses it on reversal or stale input.
 
-**Workspace.** A geodesic surface interpolates directional radii from Mink continuation with joint limits and table/base exclusion. Along each ray, input fraction `s = r/r_cal` maps to `0.95*s` inside calibration and `0.95 + 0.05*(1-exp(-19*(s-1)))` outside. The thin wireframe shows the 95% envelope. The wrist goal is projected onto the iiwa's feasible elbow range. When tilting the gripper suffices, the projection preserves the requested tool center point (TCP).
+**Workspace.** Calibration fits a right-handed orthogonal frame from the three pairs of reach poses. It scales the two sides of each axis separately, so different distances from center can still reach their corresponding robot limits. Near, center, and far anchor relative depth in the operator's frame. The wrist follows relative rotations from the captured wrist reference. The robot's control region uses the front half of its sampled tool center point (TCP) reach envelope, where model X is zero or positive. Both views show the irregular reach boundary and its enclosing box. Calibration maps movement across the front reach region. The wrist goal is projected onto the iiwa's feasible elbow range. When tilting the gripper suffices, the projection preserves the requested TCP.
 
 **Servo.** The Cartesian PID uses post-step MuJoCo FK, measured-velocity damping, and integral anti-windup. Mink and DAQP solve a world-frame twist at the 5 ms physics timestep. The solve includes arm-only bounds, a 1.5 rad/s joint velocity cap, and a 40 rad/s² command acceleration limit. Joint-stop braking takes priority and allows bounded inward recovery. Weak Jacobian directions receive additional damping, and redundant joint motion favors a usable posture. A sustained stall can trigger a contact-screened posture change, which yields when the operator moves the goal. The bounded least-squares fallback and bounded hold/retry cover numerical solver failures. The jaw joints use a separate continuous filter, synchronized motion, and an 80 mm/s per-jaw target speed limit.
 
@@ -52,9 +55,9 @@ The UI reports inference duration, IK and physics time, and observed camera and 
 
 **Acceptance update (2026-10-28): the user accepted the available camera rate and requested measured latency; the original <10 ms / >100 camera fps target is not established.** Most laptop cameras deliver 30 or 60 fps. Requesting 120 fps cannot override hardware. A 200 Hz physics timestep is not a measured 200 Hz webcam loop; event-loop scheduling can also reduce real-time update rate. Benchmark results are recorded in VALIDATION.md.
 
-Monocular translation fits projected palm landmarks using an approximate focal length of 0.9 image widths. The calibrated translation still has depth and foreshortening errors, especially for a partially hidden or edge-on palm. The grip estimate uses finger extension.
+Monocular translation fits projected palm landmarks using an approximate focal length of 0.9 image widths. The depth anchors calibrate the operating range in this relative estimate. Depth and foreshortening errors can still occur, especially for a partially hidden or edge-on palm. The grip estimate uses finger extension.
 
-The user accepted an unspecified parallel gripper (2026-10-28). The simulation uses a generic gripper with 50 mm total commanded travel and approximate dimensions and mass. The outer envelope models position reach. Wrist orientation and contact can reduce the usable range. MuJoCo simulates contacts, and stall recovery screens candidate postures and sampled paths for penetration.
+The user accepted an unspecified parallel gripper (2026-10-28). The simulation uses a generic gripper with 50 mm total commanded travel and approximate dimensions and mass. Wrist orientation and contact can reduce the usable range within the position envelope. MuJoCo simulates contacts, and stall recovery screens candidate postures and sampled paths for penetration.
 
 ## Upstream projects
 
@@ -75,7 +78,7 @@ Every camera session automatically starts video recording (no audio). Chunks are
 
 Each folder also contains:
 
-- `events.jsonl`: timestamped raw image/world hand landmarks, handedness, inference times, input commands and clutch/enable actions, robot state at ~50 Hz, and actual rendered TCP/jaw samples at ~30 Hz. Raw pre-filter targets and frame timestamps are retained for delay analysis.
+- `events.jsonl`: timestamped raw image/world hand landmarks, handedness, inference times, input commands and calibration/enable actions, robot state at ~50 Hz, and actual rendered TCP/jaw samples at ~30 Hz. Raw pre-filter targets and frame timestamps are retained for delay analysis.
 - `metadata.json`: capture settings, video MIME/container, browser/wall-clock start times, initial robot/calibration state, workspace envelope, and source/model hashes.
 - `chunks.jsonl`: ordered video chunk sizes, checksums and receipt timestamps for recovery/idempotent upload retries.
 
@@ -85,7 +88,7 @@ Each folder also contains:
 node scripts/reprocess-tracking.mjs recordings/<session-id>
 ```
 
-The first command writes a tracking/error report. `--simulate` also replays recorded inputs through the current MuJoCo controller, using recorded simulation timestamps, and writes `replay.json`. The Node tool recalculates positions/orientations from the stored raw landmarks using the current mapping, without a camera or re-running inference. The saved video can be played directly in a normal video player. These tools allow mapping fixes to be checked against real recorded sessions.
+The first command writes a tracking/error report. `--simulate` also replays recorded inputs through the current MuJoCo controller, using recorded simulation timestamps, and writes `replay.json`. It restores the recorded calibration from its captured poses or from center and radius in older recordings. The Node tool recalculates positions/orientations from the stored raw landmarks using the current mapping, without a camera or re-running inference. The saved video can be played directly in a normal video player. These tools allow mapping fixes to be checked against real recorded sessions.
 
 ## Tracking delay and pose arrival
 

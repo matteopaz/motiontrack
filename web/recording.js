@@ -26,12 +26,12 @@ export class DebugRecording{
   const events=this.events.splice(0),session=this.session;
   this.enqueue(()=>this.post(`/api/recordings/${session}/events`,{events}));
  }
- async start(stream){
+ async start(stream,view='robot'){
   if(!globalThis.MediaRecorder)throw Error('MediaRecorder unavailable; camera recording is required');
   const mime=['video/webm;codecs=vp8','video/webm','video/mp4'].find(m=>MediaRecorder.isTypeSupported(m));
   if(!mime)throw Error('No supported video recording format');
   const tracks=stream.getVideoTracks();
-  const meta=await this.post('/api/recordings',{idempotency_key:crypto.randomUUID(),mime,browser_start_ms:performance.now(),wall_start_iso:new Date().toISOString(),camera:tracks[0].getSettings(),audio:false});
+  const meta=await this.post('/api/recordings',{idempotency_key:crypto.randomUUID(),mime,browser_start_ms:performance.now(),wall_start_iso:new Date().toISOString(),camera:tracks[0].getSettings(),audio:false,view});
   this.session=meta.session;this.recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:2000000});
   this.seq=0;this.savedBytes=0;this.started=performance.now();
   this.recorder.ondataavailable=({data})=>{
