@@ -47,6 +47,38 @@ class Calibration:
         return self.output_center+direction*self.last_limit*fraction
 
 
+class ManualGain:
+    """Relative hand movement, anchored when control is enabled."""
+    def __init__(self, position, rotation, output, output_rotation, workspace, gain):
+        self.center = np.asarray(position, dtype=float).copy()
+        self.output_center = np.asarray(output, dtype=float).copy()
+        self.correction = rotation.T @ output_rotation
+        self.workspace = workspace
+        self.gain = gain
+        self.active = False
+        self.ready = True
+        self.radius = 0.
+        self.input_fraction = 0.
+        self.last_limit = workspace.radius([1, 0, 0])
+
+    def map(self, position):
+        candidate = self.output_center + self.gain * (np.asarray(position) - self.center)
+        vector = candidate - self.workspace.center
+        distance = np.linalg.norm(vector)
+        if distance > 1e-9:
+            self.last_limit = self.workspace.radius(vector / distance)
+            self.input_fraction = float(distance / self.last_limit)
+            if distance > self.last_limit * .95:
+                candidate = self.workspace.center + vector / distance * self.last_limit * .95
+        return candidate
+
+    def map_rotation(self, rotation):
+        return rotation @ self.correction
+
+    def description(self):
+        return {'mode': 'manual', 'gain': self.gain}
+
+
 class Controller:
     dt=.005
     tracking_timeout = .12
@@ -89,6 +121,7 @@ class Controller:
         self.raw_target=self.target.copy();self.raw_rotation=self.rotation.copy();self.input_frame_ms=0.
         self.pid={name:np.zeros(3) for name in ('p','i','d','f','command')}
         self.control_active=False;self.physics_hz=0.
+        self.last_input_position=None; self.last_input_rotation=None; self.last_input_hand=None
         self.sent=0.; self.last_seen=0.; self.enabled=False; self.grip=0.; self.ms=0.; self.error=None
 
     @property
@@ -129,6 +162,8 @@ class Controller:
         return True
 
     def calibration_description(self):
+        if isinstance(self.cal, ManualGain):
+            return self.cal.description()
         if isinstance(self.cal, BoxCalibration):
             return {**self.cal.description(), 'hand': self.calibration_hand}
         return {
@@ -181,9 +216,12 @@ class Controller:
             self.cal.sample(p)
         elif self.cal.active:
             self.cal.finish()
+        self.last_input_position = np.asarray(p).copy()
+        self.last_input_rotation = Rotation.from_quat(r).as_matrix()
+        self.last_input_hand = hand
         if self.cal.ready:
-            target=self.cal.map(p);rotation=Rotation.from_quat(r).as_matrix()
-            if isinstance(self.cal, BoxCalibration):
+            target=self.cal.map(p);rotation=self.last_input_rotation
+            if isinstance(self.cal, (BoxCalibration, ManualGain)):
                 rotation = self.cal.map_rotation(rotation)
             self.raw_target=target.copy();self.raw_rotation=rotation.copy()
             self.input_frame_ms=sample_time*1000 if sample_time is not None else 0.
@@ -204,7 +242,7 @@ class Controller:
             actual_rotation = self.data.site('tcp').xmat.reshape(3,3)
             self.goal, self.goal_rotation, self.wrist_correction = self.wrist_reach.project(
                 self.target, self.rotation, actual, actual_rotation)
-            if isinstance(self.cal, BoxCalibration):
+            if isinstance(self.cal, (BoxCalibration, ManualGain)):
                 self.goal = self.front_workspace.limit(self.goal)
             e = self.goal - actual
             mujoco.mj_objectVelocity(self.model, self.data, mujoco.mjtObj.mjOBJ_SITE,
@@ -324,7 +362,7 @@ class Controller:
             'calibrating': self.calibrating,
             'calibrated': self.cal.ready,
             'calibration': {
-                'mode': 'box' if isinstance(self.cal, BoxCalibration) else 'radial',
+                'mode': 'manual' if isinstance(self.cal, ManualGain) else 'box' if isinstance(self.cal, BoxCalibration) else 'radial',
                 'hand': self.calibration_hand,
             },
             'calibration_attempt': self.calibration_attempt,

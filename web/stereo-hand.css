@@ -1,0 +1,96 @@
+:root {
+ color-scheme: dark;
+ font: 14px/1.4 system-ui, sans-serif;
+ color: #f1f2ee;
+ background: #121613;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; overflow: hidden; }
+button, input { font: inherit; }
+button {
+ border: 1px solid #546059;
+ border-radius: 7px;
+ background: #282f2a;
+ color: inherit;
+ padding: 5px 10px;
+ cursor: pointer;
+ white-space: nowrap;
+}
+button:hover:enabled { background: #38443b; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #c8e3b3; outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+a { color: #c7d0c5; text-underline-offset: .2em; }
+.topbar {
+ position: relative;
+ display: grid;
+ grid-template-columns: 1fr auto 1fr;
+ align-items: center;
+ gap: 1rem;
+ padding: 10px clamp(14px, 2.5vw, 30px);
+ background: #161c18;
+ border-bottom: 1px solid #384039;
+ z-index: 2;
+}
+.brand { display: block; font-size: .73rem; color: #b2bdb0; }
+h1 { margin: 0; font-size: clamp(1.1rem, 2.4vw, 1.5rem); font-weight: 650; letter-spacing: -.024em; white-space: nowrap; }
+.topbar a { justify-self: end; font-size: .86rem; white-space: nowrap; }
+.source-control { display: flex; gap: 3px; padding: 3px; border: 1px solid #39463b; border-radius: 9px; background: #101611; }
+.source-control button { border-color: transparent; background: transparent; padding: 4px 14px; font-weight: 600; }
+.source-control button[aria-pressed="true"] { color: #132018; background: #c8dfb9; }
+#simulation { position: relative; min-height: 0; overflow: hidden; }
+#simulation > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+#simulation[data-mouse="true"] > canvas { cursor: crosshair; touch-action: none; }
+.control-panel, .preview-panel {
+ position: absolute;
+ z-index: 1;
+ top: 16px;
+ border: 1px solid #5e6b5e;
+ border-radius: 11px;
+ background: #18201bf2;
+ box-shadow: 0 7px 24px #070c0880;
+}
+.control-panel { left: clamp(12px, 2.2vw, 28px); padding: 12px 14px; width: min(262px, 46%); }
+.control-panel p { margin: 0; }
+#motionStatus { font-weight: 660; color: #f0ca9f; }
+#motionStatus[data-active="true"] { color: #c2e5ab; }
+#handHint { margin: 4px 0 9px; color: #c1c9bf; font-size: .82rem; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions button { font-size: .85rem; }
+.primary:enabled { background: #c8dfb9; color: #15221a; border-color: transparent; font-weight: 650; }
+.primary:hover:enabled { background: #d7edc8; }
+.gain { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: .83rem; }
+.gain input { flex: 1; min-width: 24px; accent-color: #c8dfb9; }
+.gain output, .preview-stats { font-variant-numeric: tabular-nums; }
+.control-panel .grasp { margin-top: 9px; padding-top: 8px; border-top: 1px solid #3c4a40; font-size: .85rem; }
+.grasp[data-selected="true"] { color: #cae6b7; }
+.preview-panel { right: clamp(12px, 2.2vw, 28px); width: min(245px, 33%); overflow: hidden; }
+.preview-header, .preview-stats { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; font-size: .82rem; }
+.preview-header button { font-size: .77rem; padding: 2px 7px; }
+.preview-panel iframe { display: block; width: 100%; aspect-ratio: 16/9; border: 0; background: #0b100c; }
+.preview-stats { color: #b3c4b2; margin: 0; flex-wrap: wrap; }
+.stage-footer {
+ position: absolute;
+ z-index: 1;
+ bottom: 0;
+ left: 0;
+ right: 0;
+ display: flex;
+ gap: 8px 14px;
+ flex-wrap: wrap;
+ align-items: center;
+ justify-content: space-between;
+ padding: 10px clamp(12px, 2.2vw, 28px);
+ background: #111914f5;
+ border-top: 1px solid #435249;
+}
+.stage-footer p { margin: 0; color: #d4ddcf; font-size: .85rem; }
+@media (max-width: 560px) {
+ .topbar { grid-template-columns: 1fr auto; gap: 5px 12px; }
+ .topbar > a { display: none; }
+ .control-panel, .preview-panel { top: 9px; }
+ .control-panel { padding: 8px; width: min(200px, 53%); }
+ .preview-panel { width: 34%; }
+ .preview-header, .preview-stats { padding: 4px; font-size: .72rem; }
+ .stage-footer { padding-block: 6px; }
+}

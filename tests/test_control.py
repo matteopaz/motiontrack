@@ -154,3 +154,20 @@ def test_guided_calibration_retries_then_installs_box_without_enabling():
    assert until(lambda s:not s['calibrating'])['calibration']['mode']=='box'
    ws.send_json({'type':'reset'})
    until(lambda s:not s['calibrated'])
+
+
+def test_manual_gain_maps_relative_motion_and_reanchors_without_a_jump():
+    from control import ManualGain
+    class Workspace:
+        center = np.array([0.5, 0., 0.5])
+        def radius(self, direction):
+            return 0.4
+    workspace = Workspace()
+    mapper = ManualGain([0., 0., 0.], np.eye(3), workspace.center, np.eye(3), workspace, 2.)
+    np.testing.assert_allclose(mapper.map([.05, 0., 0.]), [.6, 0., .5])
+    point = np.array([.05, 0., 0.])
+    mapper.output_center = mapper.map(point)
+    mapper.center = point.copy()
+    mapper.gain = 3.
+    np.testing.assert_allclose(mapper.map(point), [.6, 0., .5])
+    assert np.linalg.norm(mapper.map([10., 0., 0.]) - workspace.center) <= .38 + 1e-9

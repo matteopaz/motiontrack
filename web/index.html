@@ -8,7 +8,7 @@
 <body>
 <main class="split">
  <section class="viewport camera" aria-label="Camera view">
-  <video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
+  <iframe id="stereoFrame" title="iPhone stereo camera" hidden></iframe><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
   <div class="pane-label">CAM / MIRRORED <span id="handStatus">CAMERA OFF</span></div>
   <div id="empty">[ camera off ]</div>
   <div class="help">Space calibrates or captures · Esc stops<br>open hand / fist = open / close</div>
@@ -22,6 +22,7 @@
  <div class="hud-header"><div id="connection">CONNECTING</div><a id="viewLink" href="/hand">Hand view</a></div>
  <div id="recordingStatus">REC off</div><div id="motionStatus">HOLD: waiting for engine</div>
  <div class="controls"><button id="camera" disabled>Start camera</button><button id="calibrate" disabled>Calibrate [Space]</button><button id="enable" disabled>Enable control</button><button id="stop">Stop [Esc]</button></div>
+ <label id="gainControl" hidden>Spatial gain <input id="gain" type="range" min="0.1" max="4" step="0.1" value="1"> <output id="gainValue">1.0×</output></label>
  <section id="calGuide" aria-labelledby="calTitle" hidden>
   <div id="calTitle" aria-live="polite"></div>
   <progress id="calProgress" aria-label="Calibration poses captured" value="0" max="7"></progress>

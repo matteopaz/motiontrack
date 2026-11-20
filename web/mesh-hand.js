@@ -4,6 +4,16 @@ import {
 } from 'three';
 
 const RING_SIDES = 16;
+const GRIP_TRANSITION_MS = 32;
+
+export function frameMeshHandView(camera, orbit, center) {
+ orbit.target.fromArray(center);
+ camera.up.set(0, 0, 1);
+ camera.position.copy(orbit.target);
+ camera.position.x -= .95;
+ orbit.update();
+ orbit.saveState();
+}
 
 // Ring entries are height, width radius, and depth radius in meters.
 function loft(rings) {
@@ -117,21 +127,42 @@ export function createMeshHand() {
   position:[.031, -.023, .004], lengths:[.022, .023, .018], radius:.0108,
  });
 
- function setOpenness(value) {
+ function poseFingers(value) {
   const curl = 1 - MathUtils.clamp(value, 0, 1);
   for (const {joints, splay} of fingers) {
-   joints[0].rotation.set(.06 + 1.16 * curl, 0, splay * (1 - .8 * curl));
-   joints[1].rotation.x = .045 + 1.44 * curl;
-   joints[2].rotation.x = .025 + .77 * curl;
+   joints[0].rotation.set(.06 + 1.44 * curl, 0, splay * (1 - .8 * curl));
+   joints[1].rotation.x = .045 + 1.725 * curl;
+   joints[2].rotation.x = .025 + 1.005 * curl;
   }
-  thumb[0].rotation.set(.22 + .58 * curl, -.18 - .36 * curl, -.93 + 1.16 * curl);
-  thumb[1].rotation.x = .12 + .48 * curl;
-  thumb[2].rotation.x = .055 + .60 * curl;
+  thumb[0].rotation.set(.22 + .43 * curl, -.18 - .09 * curl, -.93 + 1.38 * curl);
+  thumb[1].rotation.x = .12 + .04 * curl;
+  thumb[2].rotation.x = .055 + .175 * curl;
+ }
+ let gripFrom = 1;
+ let gripTarget = 1;
+ let gripStarted = 0;
+ function opennessAt(now) {
+  const progress = MathUtils.clamp((now - gripStarted) / GRIP_TRANSITION_MS, 0, 1);
+  return MathUtils.lerp(gripFrom, gripTarget, 1 - (1 - progress) ** 3);
+ }
+ function setOpenness(value) {
+  gripFrom = gripTarget = MathUtils.clamp(value, 0, 1);
+  poseFingers(gripTarget);
  }
  setOpenness(1);
  return {
   object,
   setOpenness,
+  setGripOpen(isOpen, now = performance.now(), acceptedAt = now) {
+   const target = isOpen ? 1 : 0;
+   if (target !== gripTarget) {
+    const start = MathUtils.clamp(acceptedAt, gripStarted, now);
+    gripFrom = opennessAt(start);
+    gripTarget = target;
+    gripStarted = start;
+   }
+   poseFingers(opennessAt(now));
+  },
   setHandedness(side) {
    hand.scale.x = side === 'Left' ? -1 : 1;
   },

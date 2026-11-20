@@ -16,13 +16,19 @@ function setText(id, text) {
 }
 const message = text => setText('message', text);
 const handView = location.pathname === '/hand' || location.pathname === '/hand/';
+const stereoMode = new URLSearchParams(location.search).has('stereo');
+if (stereoMode) document.querySelector('.camera .help').innerHTML = 'Esc stops<br>open hand / fist = open / close';
+let stereoFrameAt = 0;
+
 const hand = handView ? (await import('./mesh-hand.js')).createMeshHand() : null;
 if (handView) {
  document.title = 'Motiontrack · Mesh hand';
  setText('simLabel', 'SIM / MESH HAND');
  $('viewLink').href = '/';
  setText('viewLink', 'Robot view');
+ if (stereoMode) $('viewLink').href = '/?stereo=1';
 }
+if (stereoMode && !handView) $('viewLink').href = '/hand?stereo=1';
 const renderer=new T.WebGLRenderer({antialias:true}); renderer.setPixelRatio(Math.min(devicePixelRatio,2));$('simulation').append(renderer.domElement);
 const scene=new T.Scene();scene.background=new T.Color('#080a0c');scene.up.set(0,0,1);
 // Operator-eye view: robot +X is away from you, +Y is your left, +Z is up.
@@ -130,7 +136,7 @@ function drawState(s) {
 function showMode(s) {
  const online = ws.readyState === WebSocket.OPEN;
  const freshHand = Boolean(stream && s?.tracking && !reportedLoss);
- const fitted = s?.calibrated && s.calibration?.mode === 'box';
+ const fitted = stereoMode ? true : s?.calibrated && s.calibration?.mode === 'box';
  $('enable').disabled = !online || !s || Boolean(wizard) || enabledIntent !== null
   || (!s.enabled && (!fitted || s.calibrating || !freshHand));
  setText('enable', (enabledIntent ?? s?.enabled) ? 'Pause control' : 'Enable control');
@@ -145,6 +151,8 @@ function showMode(s) {
 }
 
 function showCalibration(s, online, fitted) {
+ $('calibrate').hidden = stereoMode;
+ $('gainControl').hidden = !stereoMode;
  $('calibrate').disabled = !online || !stream || !s || Boolean(wizard) || s.calibrating;
  setText('calibrate', fitted ? 'Recalibrate' : 'Calibrate [Space]');
  $('calGuide').hidden = !wizard;
@@ -173,7 +181,7 @@ function showStats(s, metrics) {
  setText('solver', `${s.solver_status ?? 'QP'} / ${s.solver_recoveries ?? 0} retries${sigma}`);
  const tilt = s.control_active && s.wrist_correction_rad > .05
   ? ` / wrist Δ${Math.round(s.wrist_correction_rad * 180 / Math.PI)}°` : '';
- setText('reach', s.calibration?.mode === 'box'
+ setText('reach', stereoMode ? `Spatial gain ${Number($('gain').value).toFixed(1)}×` : s.calibration?.mode === 'box'
   ? `${(s.input_fraction * 100).toFixed(0)}% of calibrated reach${tilt}`
   : 'Awaiting calibration');
  const requested = s.raw_target ?? s.target;
@@ -328,7 +336,7 @@ function captureCalibration() {
  showMode(latest);
 }
 function requestEnable(value) {
- if (!send({type:'enable', value})) return;
+ if (!send({type:'enable', value, stereo: stereoMode, gain: Number($('gain').value)})) return;
  const intent = {value};
  enabledIntent = value;
  currentIntent = intent;
@@ -345,6 +353,7 @@ function stop() {
  if (moving) requestEnable(false);
  if (moving && ws.readyState === WebSocket.OPEN) message('Control paused. Enable control to resume.');
 }
+$('gain').addEventListener('input', () => { const gain = Number($('gain').value); setText('gainValue', `${gain.toFixed(1)}×`); send({type:'spatial_gain', gain}); });
 $('calibrate').onclick = startCalibration;
 $('calCapture').onclick = captureCalibration;
 $('calCancel').onclick = () => {
@@ -369,6 +378,7 @@ window.addEventListener('keydown', e => {
  if (focused && !['calibrate', 'calCapture'].includes(focused.id)) return;
  e.preventDefault();
  if (e.repeat) return;
+ if (stereoMode) return;
  if (wizard) captureCalibration();
  else startCalibration();
 });
@@ -423,6 +433,10 @@ worker.onmessage = ({data}) => {
   if (ws.readyState === WebSocket.OPEN) message(`Tracker ready (${data.delegate}). Start camera to begin.`);
   return;
  }
+ handleTracking(data);
+};
+
+function handleTracking(data) {
  busy = false;
  if (data.type === 'error' && data.generation === undefined) {
   trackerFailed(data.error);
@@ -435,7 +449,8 @@ worker.onmessage = ({data}) => {
   ? {status:'INFERENCE FRAME LOST', pose:null}
   : performance.now() - data.sent > 90
   ? {status:'STALE FRAME / HOLD', pose:null}
-  : poseTracker.update(data, video.videoWidth / video.videoHeight);
+  : data.stereo && !data.position ? {status:'STEREO DEPTH UNAVAILABLE', pose:null}
+  : poseTracker.update(data, data.stereo ? data.width / data.height : video.videoWidth / video.videoHeight, data.stereo ? data.position : null);
  if (result.pose) {
   missingSince = null;
   reportedLoss = false;
@@ -456,8 +471,23 @@ worker.onmessage = ({data}) => {
   status:result.status, landmarks:data.landmarks, world:data.world, handedness:data.handedness, error:data.error});
  setText('inference', data.ms?.toFixed(1) ?? '—');
  setHandStatus(result.status, Boolean(result.pose));
- drawHand(data.landmarks?.[0]);
-};
+ if (!data.stereo) drawHand(data.landmarks?.[0]);
+}
+
+window.addEventListener('message', event => {
+ if (!stereoMode || !stream || event.origin !== 'http://127.0.0.1:8765' || event.source !== $('stereoFrame').contentWindow || event.data?.type !== 'stereo-pose') return;
+ const d = event.data;
+ const age = Date.now() - d.receivedAt;
+ if (!Number.isFinite(age) || age < 0 || age > 90) return;
+ stereoFrameAt = performance.now();
+ const sent = performance.now() - age;
+ handleTracking({...d.trackingResult, type: 'result', stereo:true, position:d.position, width:d.width, height:d.height, sent, generation:cameraGeneration});
+});
+setInterval(() => {
+ if (stereoMode && stream && performance.now() - stereoFrameAt > 120 && !reportedLoss) {
+  reportedLoss = true; send({type:'tracking_lost'}); setHandStatus('STEREO FRAME LOST');
+ }
+}, 50);
 
 function setHandStatus(status, tracked = false) {
  setText('handStatus', status);
@@ -494,7 +524,7 @@ async function frame(now, metadata) {
 function showCameraButton() {
  const button = $('camera');
  button.disabled = Boolean(cameraBusy || saving || (!stream && (!workerReady || ws.readyState !== WebSocket.OPEN)));
- setText('camera', stream ? 'Stop camera' : saving ? 'Saving…' : 'Start camera');
+ setText('camera', stream ? 'Stop camera' : saving ? 'Saving…' : stereoMode ? 'Start iPhone stereo' : 'Start camera');
 }
 
 async function stopCamera() {
@@ -514,10 +544,8 @@ async function stopCamera() {
  stop();
  recording = null;
  // Stop MediaRecorder before ending its source tracks to flush its final chunk.
- saving = session.stop().finally(() => {
-  saving = null;
-  showCameraButton();
- });
+ saving = session ? session.stop().finally(() => { saving = null; showCameraButton(); }) : null;
+ if (stereoMode) { $('stereoFrame').src = 'about:blank'; $('stereoFrame').hidden = true; }
  active.getTracks().forEach(t => t.stop());
  $('video').srcObject = null;
  const canvas = $('overlay');
@@ -534,6 +562,16 @@ async function stopCamera() {
  return saving;
 }
 async function startCamera() {
+ if (stereoMode) {
+  if (!workerReady || ws.readyState !== WebSocket.OPEN) throw Error('The local engine is unavailable');
+  send({type:'stereo_setup'});
+  poseTracker.reset();
+  stream = {getTracks: () => []}; cameraGeneration++; stereoFrameAt = 0; reportedLoss = true;
+  $('stereoFrame').hidden = false; $('stereoFrame').src = 'http://127.0.0.1:8765/stereo?embed=1';
+  $('empty').style.display = 'none'; setHandStatus('WAITING FOR IPHONE');
+  message('iPhone stereo: show your hand, then enable control. Your current hand pose becomes the reference.');
+  showMode(latest); return;
+ }
  const active = await navigator.mediaDevices.getUserMedia({
   video:{width:{ideal:640}, height:{ideal:480}, frameRate:{ideal:120}}, audio:false
  });

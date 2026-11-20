@@ -34,6 +34,45 @@ Two edge-to-edge panes: mirrored camera with skeleton/bounding box overlay, and 
 
 The sim overlays the geometric position error (TCP → target, in meters), a chained P (red), I (green), D (blue) velocity sum, feedforward F (cyan), and the clipped net velocity command (yellow, from TCP). Velocity vectors use 0.25 meters of display length per m/s. HUD values are vector magnitudes in m/s. These are actual controller terms from the simulation, zeroed when control pauses or tracking times out.
 
+## iPhone stereo depth
+
+The viewer rectifies synchronized rear-camera pairs using each camera’s intrinsics and their signed baseline. It estimates optical-axis depth from patches around hand landmarks and requires several patches to agree.
+
+For direct control of the virtual hand, run the local engine with `npm start` and open [Hand workspace](http://127.0.0.1:8000/hand?stereo=1). Aim the iPhone in landscape with both rear lenses uncovered. Hold your hand at its neutral position with your palm flat and facing down and your fingers pointing straight ahead. Click **Recenter**, then **Enable control**. Recenter uses that pose to align the camera with the simulated workspace so a pitched camera still maps level hand motion to level movement. Repeat after moving the phone. **Spatial gain** scales translation. Move to a highlighted block and make a fist to pick it up. Open your hand to release it on the table or on another block.
+
+The workspace learns your hand scale from reliable stereo measurements. During a brief stereo gap it estimates range changes from the fitted skeleton and apparent palm size. If those cues become unreliable it holds range, then pauses translation when the gap persists. Run `node scripts/stereo_fusion_benchmark.mjs` to replay known 30 and 60 Hz trajectories with noisy landmarks, false disparities, and stereo gaps.
+
+Choose **Mouse** to use the tabletop without the iPhone. Move the pointer to aim, click to close or open the grip, and scroll to raise or lower the hand.
+
+In iPhone mode, the preview’s **ms to draw** reading measures from Mac receipt of a stereo pair to the first sim render using that pose. Phone capture, network transit, and display scan-out add to that time.
+
+### Live capture
+
+Install [Xcode](https://developer.apple.com/xcode/), open `ios/StereoBridge.xcodeproj`, and select your signing team and USB-connected iPhone in Xcode. Run the app on the phone. Enable Developer Mode if prompted, and allow camera and local-network access. [Apple's device setup instructions](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+
+Connect the phone and Mac to the same local network. On the Mac, run:
+
+```sh
+export STEREO_TOKEN="$(openssl rand -hex 16)"
+printenv STEREO_TOKEN
+scutil --get LocalHostName
+.venv/bin/uvicorn stereo_server:app --host 0.0.0.0 --port 8765
+```
+
+Enter `http://<MacLocalHostName>.local:8765` and the token in Stereo Bridge, then tap **Start streaming**. Open the [stereo viewer](http://127.0.0.1:8765/stereo) on the Mac. The bridge prefers the wide and ultrawide cameras and reads each frame's intrinsics and the factory camera translation. The viewer keeps the latest pair in memory. [Apple’s multicamera and calibration documentation](https://developer.apple.com/videos/play/wwdc2019/249/)
+
+### Spatial video
+
+Run `npm run stereo` on the Mac. Record a Spatial video in landscape in the iPhone Camera app and transfer the unmodified original MOV to the Mac. Import a frame with the command below, or add `--play` to stream the clip. This path can use the iPhone’s Camera app directly.
+
+```sh
+swift scripts/spatial-stereo.swift clip.mov --at 1.0
+```
+
+The importer reads the baseline and horizontal field of view from the clip and derives centered intrinsics. Published iPhone 16 Pro Spatial Video calibration is a 19.2 mm baseline and 63.4° horizontal field of view. At 1920×1080 that gives about 1554 px focal length. Those values describe the rectified clip. The live stream supplies capture-format calibration. [SVD paper](https://sinrg.org/papers/svd-mm-2025-paper.pdf) · [Apple's iPhone 16 Pro dimensional drawing](https://developer.apple.com/download/files/accessories/dimensional-drawings/iphone-16-pro.pdf)
+
+The importer uses AVFoundation on macOS 14 or later and falls back to FFmpeg with multiview HEVC support if needed.
+
 ## Control
 
 **Hand pose.** The perspective fit uses a fixed palm scale to reduce frame-to-frame depth jumps. Low-confidence landmarks and unexpected handedness are rejected. A plausible motion proceeds on the current frame. An implausible jump requires confirmation on the next frame. Calibration captures use a short window of fresh, steady poses. Position, rotation, and jaw smoothing respond continuously to small movements and adapt to coherent motion. The servo uses feedforward during consistent motion and suppresses it on reversal or stale input.

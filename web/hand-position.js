@@ -1,5 +1,6 @@
 import {Vector3} from 'three';
 import {cameraToRobot} from './frames.js';
+import {rayAtLandmark} from './stereo-geometry.js';
 
 export const palmIndices = [0, 5, 9, 13, 17];
 
@@ -8,7 +9,7 @@ export const palmIndices = [0, 5, 9, 13, 17];
  * removes MediaPipe's frame-to-frame metric scale drift. The ratio of centered
  * lengths keeps image/world shape disagreement from shrinking estimated depth.
  */
-export function fitHandPosition(image, world, aspect, palmSize = null) {
+export function fitHandPosition(image, world, aspect, palmSize = null, projection = null) {
  if (!Number.isFinite(aspect) || aspect <= 0) return null;
  const center = new Vector3();
  const points = [];
@@ -19,7 +20,16 @@ export function fitHandPosition(image, world, aspect, palmSize = null) {
   const point = new Vector3(w.x, w.y, w.z);
   center.add(point);
   points.push(point);
-  rays.push(new Vector3((p.x - .5) / .9, (p.y - .5) / (.9 * aspect), 0));
+  if (projection?.xAxis) {
+   const [x, y, z] = rayAtLandmark(projection, p);
+   if (!(z > 0)) return null;
+   rays.push(new Vector3(x / z, y / z, 0));
+  } else {
+   rays.push(projection
+    ? new Vector3((p.x * projection.width - .5 - projection.cx) / projection.focalPx,
+      (p.y * projection.height - .5 - projection.cy) / projection.focalPx, 0)
+    : new Vector3((p.x - .5) / .9, (p.y - .5) / (.9 * aspect), 0));
+  }
  }
  center.divideScalar(points.length);
  const radius = Math.sqrt(points.reduce((sum, p) => sum + p.distanceToSquared(center), 0) / points.length);
@@ -48,9 +58,12 @@ export function fitHandPosition(image, world, aspect, palmSize = null) {
  const depth = Math.sqrt(offsetPower / rayPower);
  const alignment = Math.min(1, dot / Math.sqrt(offsetPower * rayPower));
  if (!Number.isFinite(depth) || depth < .1 || depth > 2.5) return null;
- const position = meanRay.multiplyScalar(depth).sub(meanOffset);
+ const position = meanRay.clone().multiplyScalar(depth).sub(meanOffset);
  position.z = depth;
- return {p: cameraToRobot(position).toArray(), alignment, radius};
+ const knuckleRay = rays[1].clone().add(rays[2]).add(rays[3]).add(rays[4]).multiplyScalar(.25);
+ const imageAspect = rays[1].distanceTo(rays[4]) / knuckleRay.distanceTo(rays[0]);
+ return {p: cameraToRobot(position).toArray(), alignment, radius, meanRay, meanOffset,
+  angularRadius: Math.sqrt(rayPower / points.length), imageAspect, centerZ: center.z, scale};
 }
 
 export function handPosition(image, world, aspect) {

@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from recording import RecordingStore
 import hashlib
 from fastapi.staticfiles import StaticFiles
-from control import Controller
+from control import Controller, ManualGain
 from calibration import BoxCalibration
 from resume import restore
 ROOT=Path(__file__).parent
@@ -70,8 +70,9 @@ async def revalidate_frontend(request, call_next):
 
 @app.get('/hand', include_in_schema=False)
 @app.get('/hand/', include_in_schema=False)
-def hand_view():
-    return FileResponse(ROOT/'web/index.html')
+def hand_view(request: Request):
+    page = 'stereo-hand.html' if 'stereo' in request.query_params else 'index.html'
+    return FileResponse(ROOT/'web'/page)
 
 @app.get('/api/model')
 def model(view: str = 'robot'):
@@ -171,7 +172,34 @@ async def websocket(ws:WebSocket):
                 if calibration_owner is ws and robot.fit_guided_calibration(msg.get('anchors'), msg.get('hand')):
                     calibration_owner = None
                 continue
+            if kind == 'stereo_setup':
+                robot.enabled = False
+                robot.reset_calibration()
+                robot.last_seen = 0.
+                control_owner = None
+                continue
+            if kind == 'spatial_gain':
+                try:
+                    gain = float(msg.get('gain'))
+                    if not math.isfinite(gain) or not .1 <= gain <= 4: continue
+                    if isinstance(robot.cal, ManualGain) and control_owner is ws and robot.last_input_position is not None:
+                        # Reanchor at the current target to avoid a jump as gain changes.
+                        robot.cal.output_center = robot.cal.map(robot.last_input_position)
+                        robot.cal.center = robot.last_input_position.copy()
+                        robot.cal.gain = gain
+                except (TypeError, ValueError): pass
+                continue
             if kind == 'enable':
+                if msg.get('stereo') and msg.get('value'):
+                    try:
+                        gain = float(msg.get('gain'))
+                        if not math.isfinite(gain) or not .1 <= gain <= 4: continue
+                        if time.monotonic() - robot.last_seen >= robot.tracking_timeout or robot.last_input_position is None: continue
+                        robot.cal = ManualGain(robot.last_input_position, robot.last_input_rotation,
+                            robot.data.site('tcp').xpos, robot.data.site('tcp').xmat.reshape(3,3), robot.front_workspace, gain)
+                        robot.calibration_hand = robot.last_input_hand
+                        robot.pose_filter.reset()
+                    except (TypeError, ValueError): continue
                 fresh = time.monotonic() - robot.last_seen < robot.tracking_timeout
                 robot.enabled = (bool(msg.get('value')) and robot.cal.ready and not robot.calibrating
                                  and (fresh or not isinstance(robot.cal, BoxCalibration)))

@@ -6,10 +6,10 @@ const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
 const angle = (a, b) => new Quaternion().fromArray(a).angleTo(new Quaternion().fromArray(b));
 const vector = p => new Vector3(p.x, p.y, p.z);
 
-function openness(world) {
+export function openness(world) {
  let total = 0;
  for (const [mcp, pip, tip] of [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]]) {
-  const points = [mcp, pip, tip].map(i => world[i]);
+  const points = [mcp, pip, tip].map(i => world?.[i]);
   if (points.some(p => !p || ![p.x, p.y, p.z].every(Number.isFinite))) return null;
   const [base, joint, end] = points.map(vector);
   const a = base.sub(joint).normalize(), b = end.sub(joint).normalize();
@@ -43,7 +43,7 @@ export class HandPoseTracker {
   this.calibrating = false;
  }
 
- update(result, aspect) {
+ update(result, aspect, stereoPosition = null) {
   const image = result.landmarks?.[0], world = result.world?.[0];
   const label = result.handedness?.[0]?.[0];
   const reject = status => {
@@ -65,7 +65,7 @@ export class HandPoseTracker {
   if (!fit || fit.radius < .023 || fit.alignment < .50 || !orientation || grip === null) {
    return reject('PALM POSE UNRELIABLE');
   }
-  const pose = {p: fit.p, r: orientation.toArray(), grip};
+  const pose = {p: stereoPosition ?? fit.p, r: orientation.toArray(), grip};
   const candidate = {pose, frame: result.sent, side: label.categoryName};
   if (this.last) {
    const dt = Math.max(0, Math.min(.070, (result.sent - this.last.frame) / 1000));
