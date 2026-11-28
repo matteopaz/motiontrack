@@ -9,7 +9,9 @@
   "scripts": {
     "start": ".venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000",
     "stereo": ".venv/bin/uvicorn stereo_server:app --host 127.0.0.1 --port 8765",
-    "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js"
+    "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js",
+    "panda": ".venv-panda/bin/uvicorn panda_server:app --host 127.0.0.1 --port 8001",
+    "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py"
   },
   "keywords": [],
   "author": "",

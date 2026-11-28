@@ -11,3 +11,6 @@ xcuserdata/
 .env
 .env.*
 !.env.example
+
+.venv-panda/
+MUJOCO_LOG.TXT

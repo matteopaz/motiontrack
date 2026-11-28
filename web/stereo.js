@@ -289,7 +289,8 @@ async function processFrame(response) {
   schedulePaint();
   if (embedded) return;
   status.textContent = darkCamera ? `${darkCamera} camera image is too dark` : !trackerReady ? 'Loading hand tracker…' : !landmarks ? 'Show a hand to the cameras' : handDepth == null ? 'Hand tracked · depth unavailable' : `Hand depth: ${handDepth.toFixed(2)} m`;
-  const model = metadata.model || 'Stereo pair';
+  const id = metadata.hardwareIdentifier;
+  const model = [metadata.model || 'Stereo pair', id && id !== metadata.model ? `(${id})` : null].filter(Boolean).join(' ');
   const cameras = [metadata.left.camera, metadata.right.camera].filter(Boolean).join(' + ');
   const baseline = (geometry.baselineMeters * 1000).toFixed(1) + ' mm baseline';
   details.textContent = [model, cameras, baseline, stereoMs == null ? null : `Stereo ${stereoMs.toFixed(1)} ms`,

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Motiontrack · Panda workspace</title>
+ <link rel="icon" href="data:,">
+ <link rel="stylesheet" href="/stereo-hand.css">
+ <style>
+  .task { display: flex; align-items: center; gap: 8px; font-size: .83rem; }
+  .task select { flex: 1; font: inherit; color: inherit; background: #282f2a; border: 1px solid #546059; border-radius: 7px; padding: 4px 6px; }
+  .control-panel #taskStatus { margin: 6px 0 9px; padding-bottom: 8px; border-bottom: 1px solid #3c4a40; font-size: .85rem; color: #d4ddcf; font-variant-numeric: tabular-nums; }
+  #taskStatus[data-success="true"] { color: #c2e5ab; font-weight: 660; }
+ </style>
+ <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
+</head>
+<body>
+ <header class="topbar">
+  <div>
+   <span class="brand">Motiontrack</span>
+   <h1>Panda workspace</h1>
+  </div>
+  <div class="source-control" role="group" aria-label="Control source">
+   <button id="phoneMode" aria-pressed="true">iPhone</button>
+   <button id="mouseMode" aria-pressed="false">Mouse</button>
+  </div>
+  <a href="/hand?stereo=1">Hand workspace <span aria-hidden="true">↗</span></a>
+ </header>
+ <main id="simulation" aria-label="Panda tabletop simulation">
+  <aside class="control-panel" aria-label="Arm controls">
+   <label class="task">Task
+    <select id="task" disabled></select>
+   </label>
+   <p id="taskStatus" role="status"></p>
+   <p id="motionStatus" role="status">Connecting to the Panda sim</p>
+   <p id="handHint">Start it with “npm run panda”.</p>
+   <div class="actions" id="phoneActions">
+    <button id="enable" class="primary" disabled>Enable control</button>
+    <button id="recenter" title="Align the camera using your hand held palm-down, with fingers forward." disabled>Recenter</button>
+   </div>
+   <label id="gainControl" class="gain">Spatial gain
+    <input id="gain" type="range" min="0.1" max="4" step="0.1" value="2">
+    <output id="gainValue" for="gain">2.0×</output>
+   </label>
+   <p class="grasp" id="objectStatus" role="status">Gripper open</p>
+  </aside>
+  <aside class="preview-panel" id="previewPanel" aria-label="iPhone preview">
+   <div class="preview-header">
+    <span>iPhone preview</span>
+    <button id="togglePreview" aria-expanded="true" aria-controls="previewBody">Hide</button>
+   </div>
+   <div id="previewBody">
+    <iframe id="stereoFrame" title="Mirrored iPhone stereo feed"></iframe>
+    <p class="preview-stats">
+     <span id="depth">Depth —</span><span id="fps">— fps</span>
+     <span id="lag" title="Distance between the commanded target and the gripper.">Lag —</span>
+    </p>
+   </div>
+  </aside>
+  <footer class="stage-footer">
+   <p id="controlsHint">Move to a block, make a fist to close the gripper, and open to release.</p>
+   <div class="actions">
+    <button id="resetView" title="Restore operator view">Reset view</button>
+    <button id="resetScene">Reset scene</button>
+   </div>
+  </footer>
+ </main>
+ <script type="module" src="/panda.js"></script>
+</body>
+</html>

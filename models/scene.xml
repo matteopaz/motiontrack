@@ -1,5 +1,5 @@
 <mujoco model="iiwa14">
-  <compiler angle="radian" meshdir="/Users/matteo/motiontrack/vendor/menagerie/kuka_iiwa_14/assets" autolimits="true" />
+  <compiler angle="radian" meshdir="../vendor/menagerie/kuka_iiwa_14/assets" autolimits="true" />
 
   <option integrator="implicitfast" timestep="0.005" />
 

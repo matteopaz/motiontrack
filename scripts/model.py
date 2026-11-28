@@ -1,9 +1,12 @@
+import os
 from pathlib import Path
 import xml.etree.ElementTree as E
 root=Path(__file__).resolve().parents[1]
 p=root/'vendor/menagerie/kuka_iiwa_14'
 t=E.parse(p/'iiwa14.xml'); r=t.getroot()
-r.find('compiler').set('meshdir',str(p/'assets'))
+# MuJoCo resolves meshdir against the model file's folder, so keep it
+# relative to models/ and the generated scene works in any checkout.
+r.find('compiler').set('meshdir',Path(os.path.relpath(p/'assets',root/'models')).as_posix())
 r.find('option').set('timestep','0.005')
 b=r.find(".//body[@name='link7']")
 g=E.SubElement(b,'body',name='gripper',pos='0 0 0.055')
