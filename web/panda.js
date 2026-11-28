@@ -16,7 +16,9 @@ const text = (id, value) => {
  if (node.textContent !== value) node.textContent = value;
 };
 const receiver = 'http://127.0.0.1:8765';
-const simulator = 'ws://127.0.0.1:8001/ws';
+// One sim process per port; `?port=8002` lets several tasks stay open in separate tabs.
+const port = Number(new URLSearchParams(location.search).get('port')) || 8001;
+const simulator = `ws://127.0.0.1:${port}/ws`;
 const preview = element('stereoFrame');
 const viewport = element('simulation');
 

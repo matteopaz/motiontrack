@@ -4,6 +4,7 @@ The page is served by the main server on port 8000 (`/panda.html`); this
 process only simulates. One page controls the arm at a time.
 """
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -13,7 +14,8 @@ ORIGINS = ('http://127.0.0.1:8000', 'http://localhost:8000')
 # Stop following if the page stops sending poses (tab hidden, crash, network).
 POSE_TIMEOUT = .25
 
-sim = PandaSim()
+# PANDA_TASK picks the starting task, for running one process per task.
+sim = PandaSim(os.environ.get('PANDA_TASK', 'Blocks'))
 owner = None
 last_pose = 0.
 
