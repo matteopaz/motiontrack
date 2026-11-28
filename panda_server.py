@@ -88,6 +88,12 @@ async def websocket(ws: WebSocket):
                 # control loop simply resumes on the new scene.
                 sim.load(msg['name'])
                 owner = None
+            elif kind == 'demo':
+                # Paired start from a robomimic demo; no dataset means random starts again.
+                if sim.pair(msg.get('dataset'), msg.get('index', 0)):
+                    owner = None
+            elif kind == 'save':
+                sim.save_run(msg.get('source', ''))
             elif kind == 'hold':
                 sim.hold()
                 owner = None

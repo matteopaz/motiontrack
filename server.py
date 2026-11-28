@@ -64,7 +64,7 @@ app=FastAPI(lifespan=lifespan)
 async def revalidate_frontend(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path in ('/', '/hand', '/hand/', '/index.html') or (not path.startswith('/deps/') and path.endswith(('.js', '.css'))):
+    if path in ('/', '/hand', '/hand/', '/index.html') or (not path.startswith('/deps/') and path.endswith(('.js', '.css', '.html'))):
         response.headers['Cache-Control'] = 'no-cache'
     return response
 

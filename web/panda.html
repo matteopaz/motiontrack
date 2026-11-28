@@ -11,6 +11,13 @@
   .task select { flex: 1; font: inherit; color: inherit; background: #282f2a; border: 1px solid #546059; border-radius: 7px; padding: 4px 6px; }
   .control-panel #taskStatus { margin: 6px 0 9px; padding-bottom: 8px; border-bottom: 1px solid #3c4a40; font-size: .85rem; color: #d4ddcf; font-variant-numeric: tabular-nums; }
   #taskStatus[data-success="true"] { color: #c2e5ab; font-weight: 660; }
+  .pair { display: flex; align-items: center; gap: 6px; margin-top: 7px; font-size: .83rem; }
+  .pair select, .pair input { font: inherit; color: inherit; background: #282f2a; border: 1px solid #546059; border-radius: 7px; padding: 4px 6px; }
+  .pair select { flex: 1; min-width: 0; }
+  .pair input { width: 4.2em; }
+  .pair button, .run button { font-size: .85rem; }
+  .run { display: flex; align-items: center; gap: 8px; margin: 8px 0 9px; padding-bottom: 9px; border-bottom: 1px solid #3c4a40; font-size: .83rem; color: #d4ddcf; }
+  .control-panel #taskStatus.paired { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
  </style>
  <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
 </head>
@@ -32,6 +39,17 @@
     <select id="task" disabled></select>
    </label>
    <p id="taskStatus" role="status"></p>
+   <div id="benchmark" hidden>
+    <div class="pair">
+     <select id="dataset" aria-label="Start state" title="Start each episode from the same state as a robomimic human demo."></select>
+     <input id="demoIndex" type="number" min="0" value="0" aria-label="Demo number" disabled>
+     <button id="nextDemo" disabled>Next</button>
+    </div>
+    <div class="run">
+     <button id="saveRun" title="Write this run to recordings/panda/. Nothing is saved otherwise." disabled>Save run</button>
+     <span id="runStatus" role="status"></span>
+    </div>
+   </div>
    <p id="motionStatus" role="status">Connecting to the Panda sim</p>
    <p id="handHint">Start it with “npm run panda”.</p>
    <div class="actions" id="phoneActions">

@@ -4,14 +4,33 @@ Runs in `.venv-panda` (robosuite), separate from the iiwa pipeline in `.venv`.
 The browser sends the same spring-filtered hand pose the block task draws; here
 it becomes a robosuite OSC_POSE delta action at the benchmark's 20 Hz.
 """
+import json
+import pathlib
+import time
+import h5py
 import numpy as np
 import mujoco
 import robosuite
+import robosuite.macros
 from robosuite.controllers import load_composite_controller_config
 from robosuite.environments.manipulation.lift import Lift
 from robosuite.models.arenas import TableArena
 from robosuite.models.objects import BoxObject
 from robosuite.models.tasks import ManipulationTask
+import demos
+
+# Images are stored top row first, as robomimic's datasets are.
+robosuite.macros.IMAGE_CONVENTION = 'opencv'
+RECORDINGS = pathlib.Path(__file__).resolve().parent / 'recordings' / 'panda'
+# What the robomimic paper trains on: 84 px front and wrist views (Tool Hang: 240 px side and wrist views).
+CAMERAS = dict(names=('agentview', 'robot0_eye_in_hand'), size=84)
+# Low-dim observations saved per step, under robomimic's names.
+LOW_DIM = ('robot0_eef_pos', 'robot0_eef_quat', 'robot0_gripper_qpos', 'robot0_gripper_qvel',
+           'robot0_joint_pos', 'robot0_joint_vel')
+# Steps kept after the first success, as in robomimic's files.
+SUCCESS_TAIL = 4
+# Longest run kept in memory: 5 minutes.
+MAX_RUN_STEPS = 6000
 
 CONTROL_HZ = 20
 # robosuite OSC_POSE delta limits for a full-scale (+-1) action.
@@ -78,7 +97,8 @@ TASKS = {
                 reach=dict(y=(-.50, .50))),
     'Square': dict(env='NutAssemblySquare', label='Square', goal='Put the square nut on the square peg.'),
     'ToolHang': dict(env='ToolHang', label='Tool Hang',
-                     goal='Insert the hook into the stand, then hang the wrench on it.'),
+                     goal='Insert the hook into the stand, then hang the wrench on it.',
+                     cameras=dict(names=('sideview', 'robot0_eye_in_hand'), size=240)),
 }
 
 
@@ -125,7 +145,9 @@ def texture_color(model, material):
 
 
 class PandaSim:
-    def __init__(self, task='Blocks'):
+    def __init__(self, task='Blocks', images=True, recordings=RECORDINGS):
+        # images: also render the benchmark's camera views each step, so saved runs carry them.
+        self.images, self.recordings = images, pathlib.Path(recordings)
         self.config = load_composite_controller_config(controller='BASIC', robot='Panda')
         arm = self.config['body_parts']['right']
         assert arm['type'] == 'OSC_POSE' and arm['input_type'] == 'delta', arm
@@ -137,19 +159,48 @@ class PandaSim:
 
     def load(self, task):
         spec = TASKS[task]
+        scored = task != 'Blocks'
+        cameras = spec.get('cameras', CAMERAS) if scored and self.images else None
         options = dict(robots='Panda', controller_configs=self.config, has_renderer=False,
-                       has_offscreen_renderer=False, use_camera_obs=False, use_object_obs=False,
+                       has_offscreen_renderer=bool(cameras), use_camera_obs=bool(cameras), use_object_obs=scored,
                        control_freq=CONTROL_HZ, ignore_done=True,
                        initialization_noise=spec.get('noise', 'default'))
+        if cameras:
+            options.update(camera_names=list(cameras['names']), camera_heights=cameras['size'],
+                           camera_widths=cameras['size'])
         env = spec['env'](**options) if isinstance(spec['env'], type) else robosuite.make(spec['env'], **options)
         if self.env is not None:
             self.env.close()
-        self.env, self.task, self.spec = env, task, spec
+        self.env, self.task, self.spec, self.scored, self.options = env, task, spec, scored, options
         self.geom_count = None
+        # Paired start: the robomimic demo whose first state each reset restores (None = random start).
+        self.demo = None
+        self.demos = demos.available(task)
+        self.saved_count = self.count_saved()
         self.reset()
 
+    def pair(self, dataset=None, index=0):
+        """Start episodes from a robomimic demo's first state; dataset None returns to random starts."""
+        if dataset is None:
+            self.demo = None
+        else:
+            if dataset not in self.demos or not isinstance(index, int) or not 0 <= index < self.demos[dataset]:
+                return False
+            demo = demos.load(self.task, dataset, index)
+            self.demo = dict(dataset=dataset, index=index, seconds=demo['seconds'],
+                             state=demo['states'][0], xml=demo['xml'])
+        self.reset()
+        return True
+
     def reset(self):
-        self.env.reset()
+        self.obs = self.env.reset()
+        if self.demo:
+            # robomimic's own restore: the demo's model, then its first simulator state.
+            self.env.reset_from_xml_string(self.env.edit_model_xml(self.demo['xml']))
+            self.env.sim.reset()
+            self.env.sim.set_state_from_flattened(self.demo['state'])
+            self.env.sim.forward()
+            self.obs = self.env._get_observations(force_update=True)
         self.model = self.env.sim.model._model
         self.data = self.env.sim.data._data
         self.site = self.env.robots[0].eef_site_id['right']
@@ -172,6 +223,9 @@ class PandaSim:
         # Episode clock in simulated seconds: starts at the first command,
         # stops the first time the task's own success check passes.
         self.started = self.finished = None
+        # The current run, kept in memory only; nothing is written until save_run().
+        self.run = dict(states=[], actions=[], rewards=[], obs={})
+        self.saved = False
 
     def eef(self):
         return self.data.site_xpos[self.site].copy(), self.data.site_xmat[self.site].reshape(3, 3).copy()
@@ -210,10 +264,73 @@ class PandaSim:
             action = pose_action(self.target_p, self.target_r, position, rotation, self.closed)
         else:
             action = np.r_[np.zeros(6), 1. if self.closed else -1.]
-        self.env.step(action)
-        if self.started is not None and self.finished is None and self.env._check_success():
+        run = self.run
+        record = (self.scored and self.started is not None and not self.saved
+                  and len(run['actions']) < MAX_RUN_STEPS and sum(run['rewards']) <= SUCCESS_TAIL)
+        if record:
+            run['states'].append(self.env.sim.get_state().flatten())
+            run['actions'].append(action)
+            for key, value in self.observation().items():
+                run['obs'].setdefault(key, []).append(value)
+        self.obs = self.env.step(action)[0]
+        success = self.env._check_success()
+        if record:
+            run['rewards'].append(float(success))
+        if self.started is not None and self.finished is None and success:
             self.finished = float(self.data.time)
         return action
+
+    def observation(self):
+        """The current observation under robomimic's dataset names."""
+        obs = {key: np.array(self.obs[key]) for key in LOW_DIM}
+        obs['object'] = np.array(self.obs['object-state'])
+        obs.update({key: np.array(value) for key, value in self.obs.items() if key.endswith('_image')})
+        return obs
+
+    def recording_path(self):
+        return self.recordings / f'{demos.FILES[self.task]}.hdf5'
+
+    def count_saved(self):
+        if not self.scored or not self.recording_path().exists():
+            return 0
+        with h5py.File(self.recording_path(), 'r') as file:
+            return len(file['data'])
+
+    def save_run(self, source=''):
+        """Append the current run to recordings/panda/<task>.hdf5 in robomimic's layout. Returns its name."""
+        run = self.run
+        if not self.scored or self.saved or not run['actions']:
+            return None
+        self.recordings.mkdir(parents=True, exist_ok=True)
+        steps = len(run['actions'])
+        with h5py.File(self.recording_path(), 'a') as file:
+            data = file.require_group('data')
+            if 'env_args' not in data.attrs:
+                data.attrs['env_args'] = json.dumps(dict(
+                    env_name=self.spec['env'], env_version=robosuite.__version__, type=1,
+                    env_kwargs=self.options))
+            name = f'demo_{len(data)}'
+            demo = data.create_group(name)
+            demo['states'] = np.array(run['states'])
+            demo['actions'] = np.array(run['actions'])
+            demo['rewards'] = np.array(run['rewards'])
+            demo['dones'] = np.array(run['rewards'], dtype=np.int64)
+            for key, values in run['obs'].items():
+                values = np.array(values)
+                demo.create_dataset(f'obs/{key}', data=values, compression='gzip' if values.ndim == 4 else None)
+            demo.attrs.update(
+                num_samples=steps, model_file=self.env.sim.model.get_xml(),
+                success=self.finished is not None, source=str(source)[:20],
+                # Our clock: first command to first success, in simulated seconds (run length if it failed).
+                seconds=(self.finished if self.finished is not None else float(self.data.time)) - self.started,
+                paired_dataset=self.demo['dataset'] if self.demo else '',
+                paired_index=self.demo['index'] if self.demo else -1,
+                paired_seconds=self.demo['seconds'] if self.demo else -1.,
+                saved_at=time.strftime('%Y-%m-%dT%H:%M:%S'))
+            data.attrs['total'] = int(data.attrs.get('total', 0)) + steps
+            self.saved_count = len(data)
+        self.saved = True
+        return name
 
     def used_meshes(self):
         m = self.model
@@ -266,7 +383,10 @@ class PandaSim:
         end = self.finished if self.finished is not None else float(self.data.time)
         fingers = self.data.qpos[self.env.robots[0]._ref_gripper_joint_pos_indexes['right']]
         return dict(epoch=self.epoch, model_id=self.model_id, task=self.task, goal=self.spec['goal'],
-                    scored=self.task != 'Blocks', elapsed=0. if self.started is None else end - self.started,
+                    scored=self.scored, demos=self.demos,
+                    demo=self.demo and {key: self.demo[key] for key in ('dataset', 'index', 'seconds')},
+                    run=dict(steps=len(self.run['actions']), saved=self.saved, count=self.saved_count),
+                    elapsed=0. if self.started is None else end - self.started,
                     success=self.finished is not None, table_z=self.table_z, limits=self.limits(),
                     home=dict(p=self.home_p.tolist(), q=home.tolist()),
                     time=float(self.data.time), poses=np.round(poses, 5).ravel().tolist(),

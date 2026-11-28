@@ -122,6 +122,8 @@ def test_server_streams_model_then_follows_poses_and_rejects_other_origins():
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect
     import panda_server
+    # The test client runs the app off the main thread, where macOS cannot create a render context.
+    panda_server.sim.images = False
     with TestClient(panda_server.app) as client:
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect('/ws', headers={'origin': 'http://evil.example'}):
@@ -205,3 +207,58 @@ def test_can_succeeds_when_carried_to_its_bin():
         run(sim, steps)
     assert sim.state()['success'], (object_position(sim, sim.env.objects[sim.env.object_id].root_body), bin_xy)
     sim.env.close()
+
+
+def test_paired_start_restores_the_demo_state_and_survives_reset(tmp_path):
+    demos = pytest.importorskip('demos')
+    if 'ph' not in demos.available('Lift'):
+        pytest.skip('robomimic datasets not downloaded')
+    sim = PandaSim('Lift', images=False, recordings=tmp_path)
+    assert not sim.pair('ph', 10 ** 6) and not sim.pair('nope', 0)
+    assert sim.pair('ph', 7)
+    first = demos.load('Lift', 'ph', 7)['states'][0]
+    assert np.array_equal(sim.env.sim.get_state().flatten(), first)
+    sim.reset()
+    assert np.array_equal(sim.env.sim.get_state().flatten(), first)
+    assert sim.state()['demo'] == dict(dataset='ph', index=7, seconds=demos.load('Lift', 'ph', 7)['seconds'])
+    assert sim.pair(None) and sim.state()['demo'] is None
+
+
+def test_demo_replays_to_success_from_its_paired_start(tmp_path):
+    demos = pytest.importorskip('demos')
+    if 'ph' not in demos.available('Lift'):
+        pytest.skip('robomimic datasets not downloaded')
+    sim = PandaSim('Lift', images=False, recordings=tmp_path)
+    for index in (0, 99, 199):
+        assert sim.pair('ph', index)
+        success = False
+        for action in demos.load('Lift', 'ph', index)['actions']:
+            sim.env.step(action)
+            success = success or sim.env._check_success()
+        assert success
+
+
+def test_runs_are_only_written_by_save_run(tmp_path):
+    h5py = pytest.importorskip('h5py')
+    sim = PandaSim('Lift', recordings=tmp_path)
+    assert sim.save_run() is None  # nothing commanded yet
+    position, _ = sim.eef()
+    sim.set_target(position + [0, 0, .05], [2 ** -.5, 2 ** -.5, 0, 0], True)
+    for _ in range(10):
+        sim.step()
+    sim.reset()
+    assert not list(tmp_path.iterdir())  # an unsaved run leaves no trace
+    sim.set_target(sim.eef()[0] + [0, 0, .05], [2 ** -.5, 2 ** -.5, 0, 0], True)
+    for _ in range(12):
+        sim.step()
+    assert sim.save_run('mouse') == 'demo_0' and sim.save_run('mouse') is None
+    assert sim.state()['run'] == dict(steps=12, saved=True, count=1)
+    with h5py.File(tmp_path / 'lift.hdf5') as file:
+        demo = file['data/demo_0']
+        assert demo['actions'].shape == (12, 7) and demo['states'].shape[0] == 12
+        assert demo['obs/object'].shape == (12, 10)
+        assert demo['obs/agentview_image'].shape == (12, 84, 84, 3)
+        assert demo['obs/robot0_eye_in_hand_image'].shape == (12, 84, 84, 3)
+        assert not demo.attrs['success'] and demo.attrs['source'] == 'mouse'
+        assert 'env_args' in file['data'].attrs
+    assert PandaSim('Lift', images=False, recordings=tmp_path).state()['run']['count'] == 1

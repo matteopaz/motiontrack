@@ -8,24 +8,14 @@ and so is everything after the first step the task reports success.
 """
 import csv
 import pathlib
+import sys
 import h5py
 import numpy as np
 
-DATA = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'robomimic'
-HZ = 20
-# A step is idle while it commands under 5% of the per-step range (2.5 mm, 0.025 rad)
-# and leaves the gripper command where it started.
-IDLE = .05
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from demos import DATA, HZ, trim  # noqa: E402
+
 SETS = [('lift', 'Lift'), ('can', 'Can'), ('square', 'Square'), ('tool_hang', 'Tool Hang')]
-
-
-def trim(actions, rewards):
-    """(first, last) step indices of the trimmed demo; last is the first success step."""
-    moving = (np.abs(actions[:, :6]).max(1) > IDLE) | (actions[:, 6] != actions[0, 6])
-    first = int(np.argmax(moving)) if moving.any() else 0
-    done = np.flatnonzero(rewards > 0)
-    last = int(done[0]) if len(done) else len(actions) - 1
-    return first, last
 
 
 def demo_row(demo):

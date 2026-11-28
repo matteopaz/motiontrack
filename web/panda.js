@@ -306,6 +306,18 @@ element('task').onchange = event => {
  send({type: 'task', name: event.target.value});
  event.target.blur();
 };
+// Paired start: every reset restores the first state of the chosen robomimic demo.
+const pairWith = (dataset, index) => send(dataset ? {type: 'demo', dataset, index} : {type: 'demo'});
+element('dataset').onchange = event => { pairWith(event.target.value, 0); event.target.blur(); };
+element('demoIndex').onchange = event => {
+ const count = state?.demos[element('dataset').value] ?? 1;
+ pairWith(element('dataset').value, MathUtils.clamp(Math.round(event.target.valueAsNumber) || 0, 0, count - 1));
+ event.target.blur();
+};
+element('nextDemo').onclick = () => {
+ if (state?.demo) pairWith(state.demo.dataset, (state.demo.index + 1) % state.demos[state.demo.dataset]);
+};
+element('saveRun').onclick = () => send({type: 'save', source: input});
 element('gain').addEventListener('input', event => {
  const gain = Number(event.target.value);
  motion?.setGain(gain, performance.now());
@@ -326,6 +338,7 @@ function updateHud(now, active) {
   element('taskStatus').dataset.success = String(state.success);
   text('taskStatus', state.success ? 'Success in ' + seconds
    : !state.scored ? state.goal : state.elapsed ? state.goal + ' ' + seconds : state.goal);
+  updateBenchmark();
  }
  const lag = live && state.following ? Math.hypot(...state.target.p.map((v, i) => v - state.eef.p[i])) : null;
  text('lag', lag === null ? 'Lag —' : 'Lag ' + (100 * lag).toFixed(1) + ' cm');
@@ -377,6 +390,30 @@ function updateHud(now, active) {
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);
  text('fps', receiving ? frameTimes.length + ' fps' : '— fps');
+}
+
+const setNames = {ph: 'Expert demo', mh: 'Mixed demo'};
+let datasetKey = null;
+function updateBenchmark() {
+ const sets = Object.keys(state.demos);
+ element('benchmark').hidden = !state.scored;
+ element('taskStatus').classList.toggle('paired', state.scored);
+ if (!state.scored) return;
+ const select = element('dataset'), index = element('demoIndex');
+ const key = state.task + sets.join();
+ if (key !== datasetKey) {
+  datasetKey = key;
+  select.replaceChildren(new Option('Random start', ''), ...sets.map(name => new Option(setNames[name], name)));
+ }
+ const demo = state.demo;
+ if (document.activeElement !== select) select.value = demo ? demo.dataset : '';
+ if (document.activeElement !== index) index.value = demo ? demo.index : 0;
+ if (demo) index.max = state.demos[demo.dataset] - 1;
+ index.disabled = element('nextDemo').disabled = !demo;
+ const run = state.run;
+ element('saveRun').disabled = !run.steps || run.saved;
+ text('saveRun', run.saved ? 'Saved' : 'Save run');
+ text('runStatus', (demo ? 'Human: ' + demo.seconds.toFixed(1) + ' s · ' : '') + run.count + ' saved');
 }
 
 const target = new Vector3();
