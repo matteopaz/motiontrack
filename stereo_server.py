@@ -10,6 +10,7 @@ import struct
 import time
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -120,7 +121,7 @@ async def ingest_frame(request: Request):
             app.state.stereo_stamps = stamps = OrderedDict()
         stamp = metadata["timestampMs"]
         if stamp <= stamps.get(stream, -math.inf):
-            return Response(status_code=204)
+            return Response(status_code=204, headers=refocus_header())
         stamps[stream] = stamp
         stamps.move_to_end(stream)
         if len(stamps) > 8:
@@ -131,6 +132,20 @@ async def ingest_frame(request: Request):
     app.state.stereo_changed = asyncio.Event()
     if changed is not None:
         changed.set()
+    return Response(status_code=204, headers=refocus_header())
+
+
+def refocus_header():
+    # The phone refocuses when this count changes between two of its uploads.
+    return {"X-Stereo-Refocus": str(getattr(app.state, "stereo_refocus", 0))}
+
+
+@app.post("/api/stereo/refocus", status_code=204)
+def refocus(request: Request):
+    origin = request.headers.get("Origin")
+    if not local_viewer(request) or (origin and not is_loopback(urlsplit(origin).hostname)):
+        raise HTTPException(403, "Refocus from the viewer on the Mac.")
+    app.state.stereo_refocus = getattr(app.state, "stereo_refocus", 0) + 1
     return Response(status_code=204)
 
 

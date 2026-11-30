@@ -145,8 +145,8 @@ def texture_color(model, material):
 
 
 class PandaSim:
-    def __init__(self, task='Blocks', images=True, recordings=RECORDINGS):
-        # images: also render the benchmark's camera views each step, so saved runs carry them.
+    def __init__(self, task='Blocks', images=False, recordings=RECORDINGS):
+        # images: also render the benchmark's camera views each step and save them. Off: the comparison is state only.
         self.images, self.recordings = images, pathlib.Path(recordings)
         self.config = load_composite_controller_config(controller='BASIC', robot='Panda')
         arm = self.config['body_parts']['right']

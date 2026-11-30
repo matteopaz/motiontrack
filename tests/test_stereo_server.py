@@ -66,6 +66,12 @@ def test_stereo_receiver_retains_latest_pair_and_limits_access(monkeypatch):
             delayed = await viewer.get(path, params={"after": newest.headers["X-Stereo-Frame"]})
             assert delayed.status_code == 204
             assert delayed.headers["X-Stereo-Frame"] == newest.headers["X-Stereo-Frame"]
+            # Refocus is asked for on the Mac and reaches the phone on its next upload.
+            before = (await phone.post(path, content=packet("live", timestamp=30), headers=stream)).headers
+            assert (await phone.post("/api/stereo/refocus")).status_code == 403
+            assert (await viewer.post("/api/stereo/refocus")).status_code == 204
+            after = (await phone.post(path, content=packet("live", timestamp=40), headers=stream)).headers
+            assert int(after["X-Stereo-Refocus"]) == int(before["X-Stereo-Refocus"]) + 1
             frame_id, body, _ = app.state.stereo_frame
             app.state.stereo_frame = (frame_id, body, 0)
             expired = await viewer.get(path)

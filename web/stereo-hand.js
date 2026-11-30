@@ -300,3 +300,5 @@ function draw(now) {
 
 setInput('phone');
 requestAnimationFrame(draw);
+
+element('refocus').addEventListener('click', () => fetch(`${receiver}/api/stereo/refocus`, {method: 'POST', mode: 'no-cors'}));

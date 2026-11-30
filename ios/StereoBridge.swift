@@ -47,6 +47,8 @@ private struct BridgeView: View {
                     if bridge.isActive { bridge.stop() } else { start() }
                 }
                 .disabled(!bridge.isActive && !isConfigured)
+                Text("Focus is set once when streaming starts, then held. Hold your hand where you will work and press Refocus on the computer if the picture is soft.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .onAppear { if !bridge.isActive && isConfigured { start() } }
@@ -107,6 +109,7 @@ private struct FrameMetadata: Encodable {
 }
 
 private struct StereoCapture {
+    let device: AVCaptureDevice
     let session: AVCaptureMultiCamSession
     let synchronizer: AVCaptureDataOutputSynchronizer
     let leftOutput: AVCaptureVideoDataOutput
@@ -172,6 +175,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
     private var capture: StereoCapture?
     private var destination: URL?
     private var uploadToken = ""
+    private var refocusCount: String?
     private var uploads: [Double: URLSessionDataTask] = [:]
     private var notifications: [NSObjectProtocol] = []
     private var streamID: UUID?
@@ -260,8 +264,40 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
                 throw CaptureError(message: "The phone could not start both rear cameras.")
             }
             report("Connecting to \(endpoint.host ?? "server")…")
+            focusThenLock()
         } catch {
             fail(error.localizedDescription)
+        }
+    }
+
+    /// Focus again on whatever is in front of the cameras, then hold it.
+    // Focus must be held while tracking: refocusing shifts the field of view and
+    // with it the depth estimate. It can only be found once frames are flowing,
+    // so autofocus runs briefly and is then locked where it settled.
+    private func focusThenLock() {
+        guard let device = capture?.device, let id = streamID,
+              device.isFocusModeSupported(.continuousAutoFocus) else { return }
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
+            device.focusMode = .continuousAutoFocus
+            device.unlockForConfiguration()
+        } catch { return }
+        lockFocusWhenSettled(device, stream: id, started: Date())
+    }
+
+    private func lockFocusWhenSettled(_ device: AVCaptureDevice, stream id: UUID, started: Date) {
+        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.streamID == id else { return }
+            let elapsed = Date().timeIntervalSince(started)
+            // The lens needs a moment to start moving; give up waiting after three seconds.
+            if elapsed < 0.6 || (device.isAdjustingFocus && elapsed < 3) {
+                self.lockFocusWhenSettled(device, stream: id, started: started)
+                return
+            }
+            guard device.isFocusModeSupported(.locked), (try? device.lockForConfiguration()) != nil else { return }
+            device.focusMode = .locked
+            device.unlockForConfiguration()
         }
     }
 
@@ -276,6 +312,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         capture = nil
         destination = nil
         uploadToken = ""
+        refocusCount = nil
     }
 
     private func fail(_ message: String) {
@@ -348,7 +385,8 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         device.activeVideoMaxFrameDuration = frameDuration
         // Hold the current camera settings for the duration of capture. Unsupported
         // controls are left alone rather than attempting an invalid configuration.
-        if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+        // Focus is found and locked once frames are flowing (see focusThenLock).
+        if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
         if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
         if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
         if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
@@ -362,7 +400,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             throw CaptureError(message: "Both rear cameras exceeded the phone’s capture bandwidth.")
         }
         let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [left, right])
-        return StereoCapture(session: session, synchronizer: synchronizer, leftOutput: left, rightOutput: right,
+        return StereoCapture(device: device, session: session, synchronizer: synchronizer, leftOutput: left, rightOutput: right,
                              rightName: rightType == .builtInUltraWideCamera ? "ultrawide" : "telephoto",
                              translation: translation)
     }
@@ -458,6 +496,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             guard let self else { return }
             let errorMessage = error?.localizedDescription
             let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let refocusCount = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Stereo-Refocus")
             self.queue.async {
                 guard self.streamID == streamID else { return }
                 self.uploads.removeValue(forKey: leftTime)
@@ -468,6 +507,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
                     }
                     self.sentFirstFrame = true
                     self.lastNetworkError = nil
+                    // The computer's Refocus button raises this count.
+                    if let refocusCount, refocusCount != self.refocusCount {
+                        if self.refocusCount != nil { self.focusThenLock() }
+                        self.refocusCount = refocusCount
+                    }
                 } else {
                     let message: String
                     if statusCode == 401 || statusCode == 403 {

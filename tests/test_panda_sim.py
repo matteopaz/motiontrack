@@ -257,8 +257,7 @@ def test_runs_are_only_written_by_save_run(tmp_path):
         demo = file['data/demo_0']
         assert demo['actions'].shape == (12, 7) and demo['states'].shape[0] == 12
         assert demo['obs/object'].shape == (12, 10)
-        assert demo['obs/agentview_image'].shape == (12, 84, 84, 3)
-        assert demo['obs/robot0_eye_in_hand_image'].shape == (12, 84, 84, 3)
+        assert not [key for key in demo['obs'] if 'image' in key]  # state only
         assert not demo.attrs['success'] and demo.attrs['source'] == 'mouse'
         assert 'env_args' in file['data'].attrs
     assert PandaSim('Lift', images=False, recordings=tmp_path).state()['run']['count'] == 1
