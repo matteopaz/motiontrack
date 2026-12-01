@@ -179,6 +179,10 @@ export class StereoHandControl {
  resetTracking() {
   this.enabled = false;
   this.side = null;
+  this.binocular = false;
+  this.measured = null;
+  this.pendingPose = null;
+  this.fingerWorld = null;
   this.lastTime = -Infinity;
   this.renderVelocity.set(0, 0, 0);
   if (this.calibration) this.cameraToWorkspace.copy(this.calibration);
@@ -192,10 +196,54 @@ export class StereoHandControl {
   this.gripCandidateAt = null;
  }
 
+ // Accept or reject a complete wrist transform. The pose channels never advance
+ // independently, and rendering a second time cannot advance either component.
+ ingestBinocular(pose, time) {
+  this.binocular = true;
+  if (!pose || !finiteVector(pose.position,3) || !['Left','Right'].includes(pose.side) ||
+      pose.world?.length !== 21 || !pose.world.every(p => p && [p.x,p.y,p.z].every(Number.isFinite))) {
+   // Only an observation can corroborate or contradict the candidate. Its
+   // timestamp below still expires it when there is a longer gap.
+   return;
+  }
+  if (this.side && this.side !== pose.side && (this.enabled || this.rotation.recent(time))) return;
+  const q = palmOrientation(pose.world, pose.side, {averageKnuckles:true});
+  if (!q) return;
+  const p = new Vector3(...pose.position);
+  const sample = {p,q,time,side:pose.side};
+  const agrees = prior => {
+   if (!prior || prior.side !== pose.side || time-prior.time > 250) return false;
+   const dt = Math.min(.10,(time-prior.time)/1000);
+   return prior.p.distanceTo(p) <= .020+2.2*dt && prior.q.angleTo(q) <= .18+9*dt;
+  };
+  const continuous = agrees(this.measured);
+  if (!continuous && !agrees(this.pendingPose)) {
+   this.pendingPose = sample;
+   return;
+  }
+  this.measured = sample;
+  this.pendingPose = null;
+  this.side = pose.side;
+  // A small measurement-only blend damps detector noise at rest. Neither
+  // velocity nor elapsed display time can move the hand after the last sample.
+  const lastP = this.position.latest?.value, lastQ = this.rotation.latest?.value;
+  const pos = continuous ? lastP.clone().lerp(p, lastP.distanceTo(p) < .009 ? .46 : .88) : p;
+  const rot = continuous ? lastQ.clone().slerp(q, lastQ.angleTo(q) < .10 ? .46 : .88) : q;
+  this.position.latest = {value:pos,time,source:'stereo'};
+  this.rotation.latest = {value:rot,time};
+  this.fingerWorld = pose.world;
+  this.fingerRotation = q;
+  if (typeof pose.pinch === 'boolean') this.gripOpen = !pose.pinch;
+ }
+
  ingest(frame, time) {
   if (!Number.isFinite(time) || time <= this.lastTime) return;
   const previousTime = this.lastTime;
   this.lastTime = time;
+  if (frame.binocular) {
+   this.ingestBinocular(frame.pose,time);
+   return;
+  }
   this.position.coherent = this.rotation.coherent = false;
   const {trackingResult, camera, width, height} = frame;
   const image = trackingResult?.landmarks?.[0];
@@ -266,6 +314,7 @@ export class StereoHandControl {
  }
 
  positionAt(now) {
+  if (this.binocular) return this.position.recent(now);
   const rangeAvailable = this.fusion ? this.fusion.available(now)
    : now - this.depth.acceptedAt <= DEPTH_BRIDGE_MS;
   if (!rangeAvailable) return null;
@@ -289,7 +338,8 @@ export class StereoHandControl {
   if (this.restPoint) {
    // Absolute: the calibrated rest point is the arm's start pose.
    this.anchor = this.restPoint.clone();
-   this.origin = this.center.clone().add(this.originOffset);
+   this.origin = this.center.clone();
+   if (!this.binocular) this.origin.add(this.originOffset);
   } else {
    this.anchor = this.position.latest.value.clone();
    this.origin = this.renderPosition.clone();
@@ -333,8 +383,9 @@ export class StereoHandControl {
  }
 
  target(output = new Vector3()) {
-  return output.copy(this.position.latest.value).sub(this.anchor)
-   .applyQuaternion(this.cameraToWorkspace).multiply(this.axisScale(output)).multiplyScalar(this.gain).add(this.origin);
+  output.copy(this.position.latest.value).sub(this.anchor).applyQuaternion(this.cameraToWorkspace);
+  if (!this.binocular) output.multiply(this.axisScale(output));
+  return output.multiplyScalar(this.gain).add(this.origin);
  }
 
  setGain(gain, now) {
@@ -348,6 +399,13 @@ export class StereoHandControl {
 
  render(now, dt) {
   if (!this.enabled) return;
+  if (this.binocular) {
+   if (this.ready(now)) {
+    this.target(this.renderPosition);
+    this.renderRotation.copy(this.rotation.latest.value).premultiply(this.cameraToWorkspace);
+   }
+   return;
+  }
   const tracked = Boolean(this.positionAt(now));
   if (tracked && now - this.lastTrackedAt > 150) this.reacquiredAt = now;
   if (tracked) this.lastTrackedAt = now;

@@ -1,7 +1,8 @@
 import {
-  canReuseStereoGeometry, consensusPalmDepth, createStereoGeometry, palmCenter, PALM_JOINTS, rayAtLandmark,
-  rectifiedToCamera, rectifyRgba,
+  canReuseStereoGeometry, createStereoGeometry, rectifyRgba,
 } from './stereo-geometry.js';
+
+import {skeleton, networkInput, depthSampler, patchDepthSampler, fuseHand, stereoRanges, currentWrist} from './binocular-hand.js';
 
 const view = document.querySelector('#view');
 const display = view.getContext('2d');
@@ -10,32 +11,47 @@ const details = document.querySelector('#details');
 const empty = document.querySelector('#empty');
 const toggle = document.querySelector('#overlay');
 const embedded = new URLSearchParams(location.search).has('embed');
+if (embedded) empty.textContent = 'No camera feed';
 if (window.parent !== window) view.style.transform = 'scaleX(-1)';
 const inputs = Array.from({ length: 2 }, () =>
   document.createElement('canvas').getContext('2d', { willReadFrequently: true }));
-const tracker = new Worker('/tracker.js');
-let trackerReady = false;
-let tracking;
-tracker.onmessage = ({data}) => {
-  if (data.type === 'ready') trackerReady = true;
-  if ((data.type === 'result' || data.type === 'error') && tracking) {
-    const done = tracking; tracking = null; done(data.type === 'result' ? data : null);
-  }
-};
-tracker.onerror = () => { trackerReady = false; if (tracking) { tracking(null); tracking = null; } };
-tracker.postMessage({type: 'init'});
-// Tracking also needs a worker. Two sparse match jobs leave room for it and
-// reduce frame copies and match-time spikes on the interactive path.
-const workers = Array.from({length: embedded ? 2 : 4}, () =>
-  new Worker(new URL('./stereo-worker.js', import.meta.url), { type: 'module' }));
+function handTracker() {
+  const worker = new Worker('/tracker.js');
+  let ready = false, pending;
+  worker.onmessage = ({data}) => {
+    if (data.type === 'ready') ready = true;
+    if (pending && (data.type === 'error' || data.type === 'result')) {
+      pending(data.type === 'result' ? data : null);
+      pending = null;
+    }
+  };
+  worker.onerror = () => { ready = false; pending?.(null); pending = null; };
+  worker.postMessage({type:'init', stereo:true});
+  return async color => {
+    if (!ready) return null;
+    const bitmap = await createImageBitmap(color);
+    return new Promise(resolve => {
+      pending = resolve;
+      worker.postMessage({type:'frame', frame:bitmap, timestamp:performance.now()}, [bitmap]);
+    });
+  };
+}
+const trackers = [handTracker(), handTracker()];
 
 let lastFrame = '';
 let geometryCalibration;
 let geometry;
-let cameraRevision = 0;
 let current;
-let inFlight;
-let workerFailed = false;
+let anchor = null, modelJob = null;
+let lastPublished = -Infinity;
+const parentOrigin = location.pathname === '/stereo.html' ? location.origin : 'http://127.0.0.1:8000';
+let lastConnectionReport = -Infinity;
+function publish(frame) {
+  if (window.parent === window || document.hidden || frame.receivedAt <= lastPublished) return;
+  lastPublished = frame.receivedAt;
+  window.parent.postMessage(frame, parentOrigin);
+}
+
 let scheduledPaint = false;
 
 function decodePacket(bytes) {
@@ -71,41 +87,6 @@ async function getPixels(blob, map, context) {
     image.close();
   }
 }
-
-function configureMatcher({width, height, focalPx, baselineMeters, leftMap, rightMap, direction}) {
-  const geometry = {
-    width, height, focalPx, baselineMeters, direction, verticalTolerance: 2,
-    leftValid: leftMap.valid, rightValid: rightMap.valid,
-  };
-  for (const worker of workers) worker.postMessage({type: 'geometry', geometry});
-}
-
-function match(id, left, right, regions) {
-  return new Promise((resolve, reject) => {
-    if (workerFailed) { reject(new Error('The stereo matcher could not start.')); return; }
-    inFlight = { id, resolve, reject, joints: new Array(regions.length).fill(null), remaining: workers.length };
-    workers.forEach((worker, i) => {
-      const indices = regions.map((_, n) => n).filter(n => n % workers.length === i);
-      worker.postMessage({ id, left, right, regions: indices.map(n => regions[n]),
-        indices, jointPatches: true });
-    });
-  });
-}
-
-workers.forEach(worker => {
-  worker.addEventListener('message', ({data}) => {
-    if (!inFlight || data.id !== inFlight.id) return;
-    if (data.error) { const {reject} = inFlight; inFlight = undefined; reject(new Error(data.error)); return; }
-    const job = inFlight;
-    data.indices.forEach((index, i) => { job.joints[index] = data.joints[i]; });
-    if (--job.remaining === 0) { inFlight = undefined; job.resolve(job.joints); }
-  });
-  worker.addEventListener('error', () => {
-    workerFailed = true;
-    inFlight?.reject(new Error('The stereo matcher could not start.'));
-    inFlight = undefined;
-  });
-});
 
 const palette = [
   [255, 150, 61], [232, 212, 85], [56, 225, 190], [75, 143, 247],
@@ -156,42 +137,11 @@ function paint() {
   }
 }
 
-const PROXIMAL_JOINTS = [6, 10, 14, 18];
-const CONTROL_PATCHES = [...PALM_JOINTS, ...PROXIMAL_JOINTS];
-
-function handPatches(landmarks, geometry) {
-  const {width, height} = geometry;
-  const center = palmCenter(landmarks);
-  const centerRadius = Math.round(Math.max(4, Math.min(8, .13 * Math.hypot(
-    (landmarks[5].x - landmarks[17].x) * width,
-    (landmarks[5].y - landmarks[17].y) * height,
-  ))));
-  const patch = (point, radius) => {
-    const x = Math.floor(point.x * width), y = Math.floor(point.y * height);
-    return {x0: x - radius, x1: x + radius + 1, y0: y - radius, y1: y + radius + 1,
-      depthScale: rayAtLandmark(geometry, point)[2]};
-  };
-  const interior = [center, ...[5, 17].map(i => ({
-    x: .6 * center.x + .4 * landmarks[i].x,
-    y: .6 * center.y + .4 * landmarks[i].y,
-  }))];
-  const indices = embedded ? CONTROL_PATCHES : landmarks.map((_, i) => i);
-  return [...indices.map(i => patch(landmarks[i], 8)), ...interior.map(point => patch(point, centerRadius))];
-}
-
 const isDark = gray => {
   let bright = 0;
   for (let i = 0; i < gray.length; i += 29) if (gray[i] > 20) bright++;
   return bright < gray.length / 29 * .02;
 };
-
-async function track(color) {
-  const bitmap = await createImageBitmap(color);
-  return new Promise(resolve => {
-    tracking = resolve;
-    tracker.postMessage({type: 'frame', frame: bitmap, timestamp: performance.now()}, [bitmap]);
-  });
-}
 
 async function processFrame(response) {
   const startedAt = performance.now();
@@ -202,99 +152,95 @@ async function processFrame(response) {
   if (!canReuseStereoGeometry(geometryCalibration, metadata)) {
     geometry = createStereoGeometry(metadata);
     geometryCalibration = metadata;
-    configureMatcher(geometry);
-    cameraRevision++;
+    anchor = null;
   }
   const { width, height, leftMap, rightMap } = geometry;
-  // Start inference as soon as the wide image is ready. The right JPEG
-  // decode, readback and rectification run concurrently with that work.
-  const leftTask = (async () => {
-    const pixels = await getPixels(images[0], leftMap, inputs[0]);
-    const color = new ImageData(width, height);
-    const left = new Uint8Array(width * height);
-    rectifyRgba(pixels, leftMap, color.data, left);
-    const dark = isDark(left);
-    const wideFrameMs = performance.now() - startedAt;
-    const trackingResult = trackerReady && !dark ? await track(color) : null;
-    return { color, left, dark, trackingResult, wideFrameMs };
-  })();
-  const rightTask = (async () => {
-    const pixels = await getPixels(images[1], rightMap, inputs[1]);
-    const right = new Uint8Array(width * height);
-    rectifyRgba(pixels, rightMap, null, right);
-    return right;
-  })();
-  // A failed image must not allow the next poll to overwrite an outstanding
-  // tracker callback from this pair.
-  const [wideResult, rightResult] = await Promise.allSettled([leftTask, rightTask]);
-  if (wideResult.status === 'rejected') throw wideResult.reason;
-  if (rightResult.status === 'rejected') throw rightResult.reason;
-  const {color, left, dark, trackingResult, wideFrameMs} = wideResult.value;
-  const right = rightResult.value;
-  const darkCamera = dark ? (metadata.left.camera || 'Left') : isDark(right) ? (metadata.right.camera || 'Right') : null;
-  const landmarks = trackingResult?.landmarks?.[0] ?? null;
-  const depth = embedded ? null : new Float32Array(width * height);
-  let depthQuality = null;
-  let stereoMs = null;
-  let patches = null;
-  if (!darkCamera && landmarks?.length === 21) {
-    const regions = handPatches(landmarks, geometry);
-    const stereoStart = performance.now();
-    const jointDepths = await match(frameId, left, right, regions);
-    stereoMs = performance.now() - stereoStart;
-    if (depth) regions.forEach((region, i) => {
-      if (jointDepths[i] == null) return;
-      for (let y = Math.max(0, region.y0); y < Math.min(height, region.y1); y++)
-        for (let x = Math.max(0, region.x0); x < Math.min(width, region.x1); x++) depth[y * width + x] = jointDepths[i];
-    });
-    const palmDepths = embedded ? jointDepths.slice(0, PALM_JOINTS.length) : PALM_JOINTS.map(i => jointDepths[i]);
-    const proximalDepths = embedded ? jointDepths.slice(PALM_JOINTS.length, CONTROL_PATCHES.length)
-      : PROXIMAL_JOINTS.map(i => jointDepths[i]);
-    const interiorDepths = jointDepths.slice(embedded ? CONTROL_PATCHES.length : 21);
-    patches = {palm: palmDepths, interior: interiorDepths, proximal: proximalDepths};
-    depthQuality = consensusPalmDepth(palmDepths, interiorDepths, proximalDepths);
+  const views = await Promise.allSettled(images.map(async (blob, i) => {
+    const pixels = await getPixels(blob, i === 0 ? leftMap : rightMap, inputs[i]);
+    const color = new ImageData(width,height);
+    const gray = new Uint8Array(width*height);
+    rectifyRgba(pixels, i === 0 ? leftMap : rightMap, color.data, gray);
+    const dark = isDark(gray);
+    const result = dark ? null : await trackers[i](color);
+    return {color, gray, dark, result, hand:skeleton(result)};
+  }));
+  for (const v of views) if (v.status === 'rejected') throw v.reason;
+  const [left,right] = views.map(v => v.value);
+  const {color} = left;
+  const darkCamera = left.dark ? 'wide' : right.dark ? 'secondary' : null;
+  const landmarks = left.result?.landmarks?.[0];
+  const refRight = !left.hand && Boolean(right.hand);
+  const [ref,mate] = refRight ? [right,left] : [left,right];
+  const ranges = stereoRanges(left.hand,right.hand,geometry);
+  const depth = embedded ? null : new Float32Array(width*height);
+  const message = (pose, trackingStatus) => ({
+    type:'stereo-pose', binocular:true, pose, trackingResult:pose ? {...ref.result,world:[pose.world]} : null,
+    position:pose?.position ?? null, receivedAt, width, height, darkCamera, receiverAgeMs,
+    processingMs:performance.now()-startedAt, trackingStatus,
+  });
+  const rig = geometry;
+  let pose = null;
+  const between = currentWrist(anchor,ranges,receivedAt,ref.hand?.label.categoryName);
+  if (between !== null) {
+    pose = fuseHand(ref.hand,mate.hand,refRight,rig,({i,part}) =>
+      between + part*(ref.hand.world[i].z-ref.hand.world[0].z));
   }
-  const handDepth = depthQuality?.meters ?? null;
-  let position = null;
-  if (handDepth != null && landmarks) {
-    const [x, y, z] = rayAtLandmark(geometry, palmCenter(landmarks));
-    if (z > 0) position = [-handDepth, x * handDepth / z, -y * handDepth / z];
+  if (embedded && !pose && ref.hand && !darkCamera) {
+    pose = fuseHand(ref.hand,mate.hand,refRight,rig,patchDepthSampler(ref.hand,ref.gray,mate.gray,rig,refRight));
   }
-  if (window.parent !== window) {
-    // The detector saw the rectified image. Rotate its predicted 3D wrist
-    // and finger coordinates back to the same camera frame as translation.
-    const physicalTracking = trackingResult && {
-      ...trackingResult,
-      world: trackingResult.world?.map(hand => hand.map(({x, y, z}) => {
-        const [px, py, pz] = rectifiedToCamera(geometry, [x, y, z]);
-        return {x: px, y: py, z: pz};
-      })),
-    };
-    const {focalPx, baselineMeters, cx, cy, xAxis, yAxis, zAxis} = geometry;
-    window.parent.postMessage({
-      type: 'stereo-pose', trackingResult: physicalTracking, position, receivedAt, width, height,
-      camera: {width, height, focalPx, baselineMeters, cx, cy, xAxis, yAxis, zAxis, revision: cameraRevision},
-      patches,
-      palmDepth: handDepth, depthQuality, stereoMs, darkCamera,
-      receiverAgeMs, wideFrameMs, inferenceMs: trackingResult?.ms ?? null,
-      processingMs: performance.now() - startedAt,
-      captureToUploadMs: Number.isFinite(metadata.captureToUploadMs) ? metadata.captureToUploadMs : null,
-      trackingStatus: !trackerReady ? 'tracker-starting' : !landmarks ? 'no-hand' : position ? 'tracked' : 'no-depth',
-    }, 'http://127.0.0.1:8000');
+  const measured = async () => {
+    const crop = networkInput(ref.gray,mate.gray,ref.hand,rig,rig.direction*(refRight ? -1 : 1));
+    const reply = await fetch('/api/stereo/disparity',{method:'POST',body:crop.bytes,
+      signal:AbortSignal.timeout(3000)});
+    if (reply.status === 204) return;
+    if (!reply.ok) throw new Error('Stereo model unavailable');
+    const d = new Float32Array(await reply.arrayBuffer());
+    if (rig !== geometry || document.hidden) return;
+    const fit = fuseHand(ref.hand,mate.hand,refRight,rig,depthSampler(d,crop,rig));
+    if (fit && ranges) anchor = {z:fit.wristDepth, ranges, at:receivedAt, side:fit.side};
+    if (fit) {
+      pose = fit;
+      publish(message(fit,'tracked'));
+    } else if (!pose) publish(message(null,'pose-rejected'));
+    if (depth && !refRight) {
+      for (let v=0;v<height;v++) for (let u=0;u<width;u++) {
+        const ix=Math.floor((u+.5-crop.x0)/crop.scale), iy=Math.floor((v+.5-crop.y0)/crop.scale);
+        if (ix<0 || ix>=160 || iy<0 || iy>=120) continue;
+        const disp=d[iy*160+(crop.direction>0 ? ix : 159-ix)]*crop.scale;
+        if (disp>1) depth[v*width+u]=rig.focalPx*rig.baselineMeters*rig.depthScale[v*width+u]/disp;
+      }
+    }
+  };
+  let modelError = false;
+  if (darkCamera || !ref.hand) {
+    publish(message(null,'no-hand'));
+  } else {
+    if (pose) publish(message(pose,'tracked'));
+    if (!modelJob) {
+      modelJob = measured().catch(() => {
+        modelError = true;
+        publish(message(null,'depth-model-error'));
+      }).finally(() => { modelJob = null; });
+      // The tabletop keeps reading fresh camera pairs during inference,
+      // including startup and reacquisition. The standalone viewer needs the
+      // completed disparity output for this frame's depth overlay.
+      if (!embedded) await modelJob;
+    }
   }
+  const handDepth = pose && -pose.position[0];
   current = { color, depth, landmarks };
   lastFrame = frameId;
   view.hidden = false;
   empty.hidden = true;
   schedulePaint();
   if (embedded) return;
-  status.textContent = darkCamera ? `${darkCamera} camera image is too dark` : !trackerReady ? 'Loading hand tracker…' : !landmarks ? 'Show a hand to the cameras' : handDepth == null ? 'Hand tracked · depth unavailable' : `Hand depth: ${handDepth.toFixed(2)} m`;
+  status.textContent = darkCamera ? `${darkCamera} camera image is too dark` : modelError ? 'Stereo model unavailable' : !ref.hand ? 'Show a hand to the cameras' : handDepth == null ? 'Hand tracked · depth unavailable' : `Hand depth: ${handDepth.toFixed(2)} m`;
   const id = metadata.hardwareIdentifier;
   const model = [metadata.model || 'Stereo pair', id && id !== metadata.model ? `(${id})` : null].filter(Boolean).join(' ');
   const cameras = [metadata.left.camera, metadata.right.camera].filter(Boolean).join(' + ');
   const baseline = (geometry.baselineMeters * 1000).toFixed(1) + ' mm baseline';
-  details.textContent = [model, cameras, baseline, stereoMs == null ? null : `Stereo ${stereoMs.toFixed(1)} ms`,
-    depthQuality && `${depthQuality.support}/${depthQuality.total} palm patches agree`, metadata.calibrationSource].filter(Boolean).join(' · ');
+  details.textContent = [model, cameras, baseline,
+    pose && `${pose.views} skeleton fit(s) · HITNet`, metadata.calibrationSource].filter(Boolean).join(' · ');
 }
 
 function showWaiting() {
@@ -311,6 +257,10 @@ function showWaiting() {
 
 async function poll() {
   for (;;) {
+    if (document.hidden) {
+      await new Promise(resolve => document.addEventListener('visibilitychange',resolve,{once:true}));
+      continue;
+    }
     let delay;
     try {
       const startedAt = performance.now();
@@ -319,6 +269,12 @@ async function poll() {
         cache: 'no-store', signal: AbortSignal.timeout(2500),
       });
       if (response.status === 200) {
+        if (embedded && window.parent !== window && response.headers.has('X-Stereo-Age-Ms') &&
+            performance.now() - lastConnectionReport > 400) {
+          lastConnectionReport = performance.now();
+          const ageMs = Number(response.headers.get('X-Stereo-Age-Ms'));
+          window.parent.postMessage({type:'stereo-connected', receivedAt:Date.now() - ageMs}, parentOrigin);
+        }
         await processFrame(response);
         continue;
       }

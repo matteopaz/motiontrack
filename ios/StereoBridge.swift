@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import ImageIO
+import Network
 import SwiftUI
 import UIKit
 import simd
@@ -101,6 +102,7 @@ private struct FrameMetadata: Encodable {
     let left: CameraIntrinsics
     let right: CameraIntrinsics
     let translationMeters: [Float]
+    let rightRotation: [Float]
     let timestampMs: Double
     let captureToCallbackMs: Double?
     let captureToUploadMs: Double?
@@ -116,6 +118,7 @@ private struct StereoCapture {
     let rightOutput: AVCaptureVideoDataOutput
     let rightName: String
     let translation: SIMD3<Float>
+    let rightRotation: [Float]
 }
 
 private struct CaptureError: LocalizedError {
@@ -173,6 +176,48 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
 
     // The capture queue owns the session and all upload state.
     private var capture: StereoCapture?
+    private var usbListener: NWListener?
+    private var usb: NWConnection?
+    private var usbSending = false
+
+    private func listenForUSB(token: String) {
+        guard !token.isEmpty else { return }
+        let options = NWParameters.tcp
+        options.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 8766)
+        guard let listener = try? NWListener(using: options) else { return }
+        usbListener = listener
+        let credential = Data((token + "\n").utf8)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: credential.count, maximumLength: credential.count) {
+                data, _, _, _ in
+                guard self.usbListener === listener, data == credential else { connection.cancel(); return }
+                self.usb?.cancel()
+                self.usb = connection
+                self.usbSending = false
+                self.report("Streaming over USB")
+                self.readUSBControl(connection)
+            }
+        }
+        listener.start(queue: queue)
+    }
+
+    private func readUSBControl(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, done, error in
+            guard let self, self.usb === connection else { return }
+            if done || error != nil || data?.first != 1 {
+                self.usb = nil
+                self.usbSending = false
+                self.sentFirstFrame = false
+                connection.cancel()
+                return
+            }
+            self.focusThenLock()
+            self.readUSBControl(connection)
+        }
+    }
+
     private var destination: URL?
     private var uploadToken = ""
     private var refocusCount: String?
@@ -237,6 +282,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             self.capture = capture
             destination = endpoint
             uploadToken = token
+            listenForUSB(token: token)
             lastTimestamp = -Double.infinity
             sentFirstFrame = false
             lastNetworkError = nil
@@ -303,6 +349,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
 
     private func close() {
         streamID = nil
+        usbListener?.cancel()
+        usbListener = nil
+        usb?.cancel()
+        usb = nil
+        usbSending = false
         uploads.values.forEach { $0.cancel() }
         uploads.removeAll()
         notifications.forEach { NotificationCenter.default.removeObserver($0) }
@@ -343,11 +394,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             }
             for rightType in [AVCaptureDevice.DeviceType.builtInUltraWideCamera, .builtInTelephotoCamera] {
                 guard let right = device.constituentDevices.first(where: { $0.deviceType == rightType }),
-                      let translation = cameraCenter(of: right, relativeTo: left) else { continue }
+                      let extrinsics = cameraExtrinsics(from: left, to: right) else { continue }
                 for frameRate: Int32 in [60, 30] {
                     do {
                         return try configureCapture(device: device, leftType: left.deviceType, rightType: rightType,
-                                                    translation: translation, frameRate: frameRate)
+                                                    extrinsics: extrinsics, frameRate: frameRate)
                     } catch {
                         lastError = CaptureError(message: error.localizedDescription)
                     }
@@ -358,7 +409,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
     }
 
     private func configureCapture(device: AVCaptureDevice, leftType: AVCaptureDevice.DeviceType,
-                                  rightType: AVCaptureDevice.DeviceType, translation: SIMD3<Float>,
+                                  rightType: AVCaptureDevice.DeviceType, extrinsics: (center: SIMD3<Float>, rotation: [Float]),
                                   frameRate: Int32) throws -> StereoCapture {
         let session = AVCaptureMultiCamSession()
         session.beginConfiguration()
@@ -402,7 +453,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [left, right])
         return StereoCapture(device: device, session: session, synchronizer: synchronizer, leftOutput: left, rightOutput: right,
                              rightName: rightType == .builtInUltraWideCamera ? "ultrawide" : "telephoto",
-                             translation: translation)
+                             translation: extrinsics.center, rightRotation: extrinsics.rotation)
     }
 
     private func formatScore(_ format: AVCaptureDevice.Format) -> Int {
@@ -441,7 +492,8 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         return output
     }
 
-    private func cameraCenter(of right: AVCaptureDevice, relativeTo left: AVCaptureDevice) -> SIMD3<Float>? {
+    private func cameraExtrinsics(from left: AVCaptureDevice, to right: AVCaptureDevice)
+        -> (center: SIMD3<Float>, rotation: [Float])? {
         guard let data = AVCaptureDevice.extrinsicMatrix(from: left, to: right),
               data.count == MemoryLayout<simd_float4x3>.size else { return nil }
         let transform = data.withUnsafeBytes { $0.loadUnaligned(as: simd_float4x3.self) }
@@ -450,12 +502,16 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let center = -(rotation.transpose * transform.columns.3) / 1_000
         guard center.x.isFinite, center.y.isFinite, center.z.isFinite,
               simd_length(SIMD2(center.x, center.y)) > 0.001 else { return nil }
-        return center
+        // Send the left-to-right rotation in row-major order.
+        let rows = (0..<3).flatMap { row in (0..<3).map { column in rotation[column][row] } }
+        guard rows.allSatisfy(\.isFinite) else { return nil }
+        return (center, rows)
     }
 
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
                                 didOutput collection: AVCaptureSynchronizedDataCollection) {
-        guard let capture, capture.synchronizer === synchronizer, let destination, let streamID, uploads.count < 2,
+        guard let capture, capture.synchronizer === synchronizer, let destination, let streamID,
+              !usbSending, usb != nil || uploads.count < 2,
               let left = collection.synchronizedData(for: capture.leftOutput) as? AVCaptureSynchronizedSampleBufferData,
               let right = collection.synchronizedData(for: capture.rightOutput) as? AVCaptureSynchronizedSampleBufferData,
               !left.sampleBufferWasDropped, !right.sampleBufferWasDropped else { return }
@@ -476,7 +532,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let metadata = FrameMetadata(model: model, hardwareIdentifier: hardwareIdentifier,
                                      left: leftFrame.intrinsics, right: rightFrame.intrinsics,
                                      translationMeters: [translation.x, translation.y, translation.z],
-                                     timestampMs: leftTime * 1_000,
+                                     rightRotation: capture.rightRotation, timestampMs: leftTime * 1_000,
                                      captureToCallbackMs: callbackAge,
                                      captureToUploadMs: captureAge(at: leftPTS, in: capture.session))
         guard let json = try? JSONEncoder().encode(metadata) else { return }
@@ -484,6 +540,22 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         appendChunk(json, to: &body)
         appendChunk(leftFrame.jpeg, to: &body)
         body.append(rightFrame.jpeg)
+
+        if let usb {
+            var packet = Data()
+            appendChunk(body, to: &packet)
+            usbSending = true
+            usb.send(content: packet, completion: .contentProcessed { [weak self] error in
+                guard let self, self.usb === usb else { return }
+                self.usbSending = false
+                if error != nil {
+                    self.usb = nil
+                    self.sentFirstFrame = false
+                    usb.cancel()
+                }
+            })
+            return
+        }
 
         var request = URLRequest(url: destination)
         request.httpMethod = "POST"
@@ -500,6 +572,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             self.queue.async {
                 guard self.streamID == streamID else { return }
                 self.uploads.removeValue(forKey: leftTime)
+                guard self.usb == nil else { return }
                 if let statusCode, (200..<300).contains(statusCode) {
                     if !self.sentFirstFrame || self.lastNetworkError != nil {
                         let baseline = String(format: "%.1f", simd_length(translation) * 1_000)

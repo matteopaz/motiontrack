@@ -57,15 +57,16 @@ export class MotionCalibration {
  // Returns {rotation, axisGain, axisGainBack, originOffset, rest, hand} or {error}.
  result(reach) {
   const {rest, forward, up, down, left, right} = this.points;
-  const x = forward.clone().sub(rest).normalize();
-  const vertical = up.clone().sub(down);
-  const sideways = left.clone().sub(right);
-  const z = vertical.clone().addScaledVector(x, -vertical.dot(x)).normalize();
-  const y = z.clone().cross(x);
-  // The three reaches should be roughly at right angles, with left on the operator's left.
-  if (Math.abs(vertical.clone().normalize().dot(x)) > .6 || sideways.clone().normalize().dot(y) < .5) {
-   return {error: sideways.dot(y) < 0 ? 'Left and right looked swapped.' : 'The reaches were not at right angles.'};
-  }
+  // A forward reach can follow the pitched phone. Use up/down to establish
+  // vertical and the side-to-side sweep to establish yaw independently.
+  const z = up.clone().sub(down).normalize();
+  const sideways = left.clone().sub(right).normalize();
+  const forwardDirection = forward.clone().sub(rest).normalize();
+  const y = sideways.clone().addScaledVector(z,-sideways.dot(z)).normalize();
+  const x = y.clone().cross(z);
+  if (forwardDirection.dot(x) < 0) return {error:'Left and right looked swapped.'};
+  if (Math.abs(sideways.dot(z)) > .6 || forwardDirection.dot(x) < .65)
+   return {error:'The reaches were not at right angles.'};
   // Columns x, y, z turn workspace axes into camera directions; the inverse is what the control needs.
   const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z)).invert();
   const along = (a, b, axis) => Math.abs(a.clone().sub(b).dot(axis));

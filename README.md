@@ -36,11 +36,11 @@ The sim overlays the geometric position error (TCP → target, in meters), a cha
 
 ## iPhone stereo depth
 
-The viewer rectifies synchronized rear-camera pairs using each camera’s intrinsics and their signed baseline. It estimates optical-axis depth from patches around hand landmarks and requires several patches to agree.
+Stereo Bridge sends synchronized wide and secondary images, per-camera intrinsics, and the factory translation and rotation between the cameras. The Mac rectifies both images into a common frame and fits a 21-point MediaPipe skeleton independently in each. Older bridge builds omit the relative rotation and use the parallel-lens approximation.
 
-For direct control of the virtual hand, run the local engine with `npm start` and open [Hand workspace](http://127.0.0.1:8000/hand?stereo=1). Aim the iPhone in landscape with both rear lenses uncovered. Hold your hand at its neutral position with your palm flat and facing down and your fingers pointing straight ahead. Click **Recenter**, then **Enable control**. Recenter uses that pose to align the camera with the simulated workspace so a pitched camera still maps level hand motion to level movement. Repeat after moving the phone. **Spatial gain** scales translation. Move to a highlighted block and make a fist to pick it up. Open your hand to release it on the table or on another block.
+The depth network takes a rectified stereo crop around the palm. It estimates disparity, which the viewer converts to meters using the focal length and signed camera baseline. Multiple interior palm measurements vote for wrist depth after compensating for the wrist-to-knuckle offsets. The fit must agree with the observed skeleton projections. The tabletop continues processing synchronized pairs while the network runs. Two skeletons can confirm current depth by triangulation and apparent palm size, with a recent network result refining the estimate. When those cues are unavailable, matching textured patches inside the palm across both images supplies another metric measurement. The same wrist and orientation checks apply. The bundled 160 × 120 grayscale ETH3D weights run locally with OpenVINO. [HITNet](https://github.com/google-research/google-research/tree/master/hitnet) · [ONNX weights](https://github.com/nburrus/stereodemo/releases/tag/v0.1-hitnet)
 
-The workspace learns your hand scale from reliable stereo measurements. During a brief stereo gap it estimates range changes from the fitted skeleton and apparent palm size. If those cues become unreliable it holds range, then pauses translation when the gap persists. Run `node scripts/stereo_fusion_benchmark.mjs` to replay known 30 and 60 Hz trajectories with noisy landmarks, false disparities, and stereo gaps.
+Open the [hand tabletop](http://127.0.0.1:8000/tabletop.html) with both rear cameras aimed at your hand. Press **R** once to recenter. The first reliable pose sets the wrist origin and maps the hand to the palm-down home pose. Tracking holds the last pose during gaps and resumes from the same origin when the hand returns. **Esc** stops tracking. Local +Y points toward the knuckles, +Z points out of the palm, and +X is their cross product. The [block workspace](http://127.0.0.1:8000/hand?stereo=1) and [Panda workspace](http://127.0.0.1:8000/panda.html) use **Calibrate** and **Enable control**. At 1×, measured wrist displacement maps meter for meter within the scene limits. Pinch the thumb to any fingertip to grasp and release to open. The Panda arm still has joint, reach, and controller limits.
 
 Choose **Mouse** to use the tabletop without the iPhone. Move the pointer to aim, click to close or open the grip, and scroll to raise or lower the hand.
 
@@ -60,6 +60,14 @@ scutil --get LocalHostName
 ```
 
 Enter `http://<MacLocalHostName>.local:8765` and the token in Stereo Bridge, then tap **Start streaming**. Open the [stereo viewer](http://127.0.0.1:8765/stereo) on the Mac. The bridge prefers the wide and ultrawide cameras and reads each frame's intrinsics and the factory camera translation. The viewer keeps the latest pair in memory. [Apple’s multicamera and calibration documentation](https://developer.apple.com/videos/play/wwdc2019/249/)
+
+For a wired connection, leave Stereo Bridge open on the USB-connected iPhone. Start the relay on the Mac with the same `STEREO_TOKEN` as the receiver. Use the physical iPhone UDID from Xcode’s Devices and Simulators window.
+
+```sh
+python3 scripts/stereo_usb.py <iPhone-UDID>
+```
+
+The bridge uses USB while the relay is connected and resumes uploads to the configured network address when the relay disconnects.
 
 ### Spatial video
 

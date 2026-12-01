@@ -1,7 +1,9 @@
 import {
- Bone, BufferGeometry, Float32BufferAttribute, Group, MathUtils, Mesh,
+ Quaternion, Vector3, Bone, BufferGeometry, Float32BufferAttribute, Group, MathUtils, Mesh,
  MeshStandardMaterial, Skeleton, SkinnedMesh, SphereGeometry, Uint16BufferAttribute,
 } from 'three';
+
+import {cameraToRobot} from './frames.js';
 
 const RING_SIDES = 16;
 const GRIP_TRANSITION_MS = 32;
@@ -146,14 +148,48 @@ export function createMeshHand() {
   return MathUtils.lerp(gripFrom, gripTarget, 1 - (1 - progress) ** 3);
  }
  function setOpenness(value) {
+  lastWorld = null;
+  hand.position.y = 0;
   gripFrom = gripTarget = MathUtils.clamp(value, 0, 1);
   poseFingers(gripTarget);
+ }
+ // The mesh was authored around the palm center. For wrist tracking put
+ // the wrist crease at the object's origin and express each bone in palm axes.
+ const digits = [[thumb,1], ...fingers.map(({joints},i) => [joints,17-4*i])];
+ const forward = new Vector3(0,1,0);
+ let lastWorld;
+ function setSkeleton(world, palmRotation, side) {
+  if (world === lastWorld) return;
+  const smooth = Boolean(lastWorld);
+  lastWorld = world;
+  hand.position.y = .046;
+  const inverse = palmRotation.clone().invert();
+  const points = world.map(p => {
+   const v = cameraToRobot(p).applyQuaternion(inverse);
+   if (side === 'Left') v.x *= -1;
+   return v;
+  });
+  for (const [bones,base] of digits) {
+   const parent = new Quaternion();
+   for (let j=0;j<3;j++) {
+    const direction = points[base+j+1].clone().sub(points[base+j]);
+    if (direction.lengthSq()<1e-8) break;
+    const absolute = new Quaternion().setFromUnitVectors(forward,direction.normalize());
+    const local = parent.clone().invert().multiply(absolute);
+    if (smooth) bones[j].quaternion.slerp(local,bones[j].quaternion.angleTo(local) < .15 ? .55 : .9);
+    else bones[j].quaternion.copy(local);
+    parent.copy(absolute);
+   }
+  }
  }
  setOpenness(1);
  return {
   object,
   setOpenness,
+  setSkeleton,
   setGripOpen(isOpen, now = performance.now(), acceptedAt = now) {
+   lastWorld = null;
+   hand.position.y = 0;
    const target = isOpen ? 1 : 0;
    if (target !== gripTarget) {
     const start = MathUtils.clamp(acceptedAt, gripStarted, now);

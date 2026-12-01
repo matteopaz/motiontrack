@@ -36,7 +36,7 @@ test('reaching forward, up, down, left and right gives the workspace axes and th
  const result = calibration.result({forward: .57, up: .30, down: .09, left: .38, right: .38});
  assert.equal(result.error, undefined);
  for (const [camera, workspace] of [[axes.x, [1, 0, 0]], [axes.y, [0, 1, 0]], [axes.z, [0, 0, 1]]]) {
-  // The forward reach rises 2 cm over 30, so the recovered axes are tipped by about 4 degrees.
+  // The forward reach rises 2 cm. The vertical and lateral holds still define level axes.
   assert.ok(camera.clone().applyQuaternion(result.rotation).distanceTo(new Vector3(...workspace)) < .08);
  }
  assert.ok(Math.abs(result.hand.forward - .30) < .01 && Math.abs(result.hand.left + result.hand.right - .38) < .01);

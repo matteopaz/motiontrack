@@ -18,15 +18,7 @@ const preview = element('stereoFrame');
 const viewport = element('simulation');
 const center = new Vector3(...HAND_HOME);
 const motion = new StereoHandControl(center, element('gain').valueAsNumber);
-// Same hand control as the Panda page: thumb-to-index pinch to grab, depth held for 2 s when stereo drops out,
-// and a calibration by moving the hand (below) in place of Recenter.
-motion.gripGesture = 'pinch';
-motion.depthHoldMs = 2000;
-// Filtering, set from a 10 s recording of live use (2026-11-30): the camera gives 28 poses a second, the stock
-// filter's time constant is under one camera frame, and single display frames jumped by up to 17 cm and 26 deg.
-Object.assign(motion, {smoothing: 2.2, maxSpeed: 1.5, easeSpeed: .4, rayCompensation: true,
- rotationSmoothing: 1.2, maxTurn: 12, easeTurn: 4});
-const CALIBRATION_KEY = 'hand-motion-calibration';
+const CALIBRATION_KEY = 'hand-wrist-calibration-v1';
 let calibrating = null, calibrationNote = '';
 try {
  const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
@@ -125,7 +117,7 @@ function setInput(next) {
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
  preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
-  ? 'Move to a block, pinch thumb and index finger together to grab, and spread them to release. Esc pauses.'
+  ? 'Move to a block, pinch thumb to any fingertip to grab, and spread them to release. Esc pauses.'
   : 'Move to aim. Click to grab or release. Scroll up to lift.');
  if (next === 'mouse') orbit.reset();
 }
@@ -276,6 +268,8 @@ function updateHud(now, active, open) {
  text('motionStatus', !receiving ? 'Waiting for iPhone'
   : darkCamera && !position ? darkCamera[0].toUpperCase() + darkCamera.slice(1) + ' camera is too dark'
   : feedStatus === 'tracker-starting' ? 'Loading hand tracker'
+  : feedStatus === 'depth-model-error' ? 'Stereo model unavailable'
+  : feedStatus === 'pose-rejected' && !ready ? 'Waiting for a reliable wrist pose'
   : !orientation ? 'Hand out of view'
   : !position ? 'Depth unavailable'
   : calibrating ? `Calibrating · step ${calibrating.index + 1} of ${CALIBRATION_STEPS.length}`
@@ -289,7 +283,7 @@ function updateHud(now, active, open) {
   : calibrating ? calibrating.step.prompt
   : active && position.source === 'bridge' ? 'Movement across the picture still works; depth is held.'
   : active && position.source === 'mono' ? 'Using hand scale until stereo depth returns.'
-  : active ? 'Pinch thumb and index finger together to grab; spread them to release.'
+  : active ? 'Pinch thumb to any fingertip to grab; spread them to release.'
   : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')
   : (calibrationNote ? calibrationNote + ' ' : '') + 'Enable control. The hand goes to where yours is in its range.');
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
@@ -318,14 +312,18 @@ function draw(now) {
   hand.object.position.copy(motion.renderPosition);
   hand.object.quaternion.copy(motion.renderRotation);
  }
- rotatedOffset.copy(gripOffset).applyQuaternion(hand.object.quaternion);
+ rotatedOffset.copy(gripOffset);
+ if (!mouse && motion.enabled && motion.fingerWorld) rotatedOffset.y += .046;
+ rotatedOffset.applyQuaternion(hand.object.quaternion);
  gripPoint.copy(hand.object.position).add(rotatedOffset);
  const minimumGripHeight = deck + .026;
  if (gripPoint.z < minimumGripHeight) {
   hand.object.position.z += minimumGripHeight - gripPoint.z;
   gripPoint.z = minimumGripHeight;
  }
- hand.setGripOpen(open, now, gripAcceptedAt);
+ if (!mouse && motion.enabled && motion.fingerWorld)
+  hand.setSkeleton(motion.fingerWorld,motion.fingerRotation,motion.side);
+ else hand.setGripOpen(open, now, gripAcceptedAt);
  blocks.update(dt, {position:gripPoint, rotation:hand.object.quaternion, open, active});
  for (const [block, {mesh}] of blockMeshes) {
   mesh.position.copy(block.position);

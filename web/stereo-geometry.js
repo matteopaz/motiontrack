@@ -16,15 +16,37 @@ function validateCamera(camera) {
   }
 }
 
+const sameVector = (a, b) => a === b ||
+  (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]));
+
+export function sameStereoRig(calibrated, observed) {
+  return Boolean(calibrated && calibrated.source === observed.source &&
+    calibrated.hardwareIdentifier === observed.hardwareIdentifier &&
+    calibrated.left.camera === observed.left.camera && calibrated.right.camera === observed.right.camera &&
+    sameVector(calibrated.translationMeters, observed.translationMeters) &&
+    sameVector(calibrated.rightRotation, observed.rightRotation));
+}
+
 export function canReuseStereoGeometry(calibrated, observed) {
-  if (!calibrated || calibrated.source !== observed.source ||
-      calibrated.translationMeters.length !== observed.translationMeters?.length ||
-      !calibrated.translationMeters.every((value, i) => value === observed.translationMeters[i])) return false;
+  if (!sameStereoRig(calibrated, observed)) return false;
   return ['left', 'right'].every(side => {
     const prior = calibrated[side], current = observed[side];
-    return prior.width === current?.width && prior.height === current.height && prior.camera === current.camera &&
+    return prior.width === current.width && prior.height === current.height &&
       ['fx', 'fy', 'cx', 'cy'].every(key => Math.abs(prior[key] - current[key]) < INTRINSICS_REUSE_TOLERANCE);
   });
+}
+
+function rotateAxes(axes, rotation) {
+  if (rotation === undefined) return axes;
+  if (!Array.isArray(rotation) || rotation.length !== 9 || !rotation.every(Number.isFinite)) {
+    throw new Error('The right camera rotation is invalid.');
+  }
+  const rows = [rotation.slice(0, 3), rotation.slice(3, 6), rotation.slice(6, 9)];
+  const rotationError = Math.max(...rows.map(row => Math.abs(dot(row, row) - 1)),
+    Math.abs(dot(rows[0], rows[1])), Math.abs(dot(rows[0], rows[2])), Math.abs(dot(rows[1], rows[2])),
+    Math.abs(dot(cross(rows[0], rows[1]), rows[2]) - 1));
+  if (rotationError > .002) throw new Error('The right camera rotation must be rigid.');
+  return axes.map(axis => rows.map(row => dot(row, axis)));
 }
 
 function projectedCorners(camera, xAxis, yAxis, zAxis) {
@@ -73,6 +95,7 @@ function createMap(camera, pixels) {
 }
 
 function mapSample(camera, map, i, rayX, rayY, rayZ) {
+  if (rayZ <= EPSILON) return;
   const { width, height, fx, fy, cx, cy } = camera;
   const sourceX = cx + fx * rayX / rayZ;
   const sourceY = cy + fy * rayY / rayZ;
@@ -90,7 +113,7 @@ function mapSample(camera, map, i, rayX, rayY, rayZ) {
 }
 
 export function createStereoGeometry(metadata, { maxWidth = 480, maxHeight = 360 } = {}) {
-  const { left, right, translationMeters } = metadata ?? {};
+  const { left, right, translationMeters, rightRotation } = metadata ?? {};
   validateCamera(left);
   validateCamera(right);
   if (!Array.isArray(translationMeters) || translationMeters.length !== 3 ||
@@ -115,10 +138,12 @@ export function createStereoGeometry(metadata, { maxWidth = 480, maxHeight = 360
   if (yLength <= EPSILON) throw new Error('Camera baseline is too close to the viewing direction.');
   for (let i = 0; i < 3; i++) yAxis[i] /= yLength;
   const zAxis = cross(xAxis, yAxis);
+  // Project the shared virtual camera axes in each camera's own coordinates.
+  const [rightX, rightY, rightZ] = rotateAxes([xAxis, yAxis, zAxis], rightRotation);
 
   const overlap = intersectViews(
     projectedCorners(left, xAxis, yAxis, zAxis),
-    projectedCorners(right, xAxis, yAxis, zAxis),
+    projectedCorners(right, rightX, rightY, rightZ),
   );
   if (!overlap.length) throw new Error('The camera fields of view have no common forward area.');
   const xs = overlap.map(point => point[0]);
@@ -153,7 +178,8 @@ export function createStereoGeometry(metadata, { maxWidth = 480, maxHeight = 360
       const rayX = x * xAxis[0] + y * yAxis[0] + zAxis[0];
       const rayY = x * xAxis[1] + y * yAxis[1] + zAxis[1];
       mapSample(left, leftMap, i, rayX, rayY, rayZ);
-      mapSample(right, rightMap, i, rayX, rayY, rayZ);
+      mapSample(right, rightMap, i, x * rightX[0] + y * rightY[0] + rightZ[0],
+        x * rightX[1] + y * rightY[1] + rightZ[1], x * rightX[2] + y * rightY[2] + rightZ[2]);
       // Convert fB/d on the virtual optical axis to physical left-camera Z.
       if (leftMap.valid[i]) depthScale[i] = rayZ;
     }

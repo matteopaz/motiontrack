@@ -9,6 +9,9 @@ import os
 import struct
 import time
 from collections import OrderedDict
+from functools import lru_cache
+
+import numpy as np
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -149,6 +152,41 @@ def refocus(request: Request):
     return Response(status_code=204)
 
 
+@lru_cache(maxsize=1)
+def disparity_model():
+    from openvino import Core
+
+    return Core().compile_model(WEB.parent / "models/hitnet_eth3d_120x160.onnx", "CPU",
+                                {"INFERENCE_NUM_THREADS": 3, "PERFORMANCE_HINT": "LATENCY"})
+
+
+def predict_disparity(pair):
+    stereo = np.frombuffer(pair, dtype=np.uint8).reshape(1, 2, 120, 160).astype(np.float32) / 255
+    return disparity_model()(stereo)[0].astype("<f4", copy=False).tobytes()
+
+
+@app.post("/api/stereo/disparity")
+async def disparity(request: Request):
+    origin = request.headers.get("Origin")
+    if not local_viewer(request) or (origin and not is_loopback(urlsplit(origin).hostname)):
+        raise HTTPException(403, "Stereo inference is local.")
+    size = 2 * 120 * 160
+    if request.headers.get("Content-Length") != str(size):
+        raise HTTPException(400, "Expected a pair of rectified 160 by 120 grayscale images.")
+    pair = await request.body()
+    if len(pair) != size:
+        raise HTTPException(400, "Incomplete stereo pair.")
+    # A second viewer may retry with its next pair. Never queue stale video for inference.
+    if getattr(app.state, "inference_busy", False):
+        return Response(status_code=204)
+    app.state.inference_busy = True
+    try:
+        result = await asyncio.to_thread(predict_disparity, pair)
+        return Response(result, media_type="application/octet-stream")
+    finally:
+        app.state.inference_busy = False
+
+
 @app.get("/api/stereo/frame")
 async def latest_frame(request: Request, after: str = "", wait: int = Query(0, ge=0, le=250)):
     if not local_viewer(request):
@@ -190,6 +228,6 @@ def stereo_view():
 
 @app.get("/{asset}", include_in_schema=False)
 def stereo_asset(asset: str):
-    if asset not in {"stereo.js", "stereo-geometry.js", "stereo-worker.js", "tracker.js"}:
+    if asset not in {"stereo.js", "stereo-geometry.js", "binocular-hand.js", "stereo-worker.js", "tracker.js"}:
         raise HTTPException(404)
     return FileResponse(WEB / asset, headers={"Cache-Control": "no-cache"})

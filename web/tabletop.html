@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Motiontrack · Tabletop</title>
+  <link rel="icon" href="data:,">
+  <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #18232b; color: white; font: 15px system-ui, sans-serif; }
+    main { position: fixed; inset: 0; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .preview {
+      position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+      width: min(36vw, 400px, 50vh); margin: 0; overflow: hidden;
+      border: 1px solid #ffffff40; border-radius: 10px; background: #18232b;
+      box-shadow: 0 3px 14px #0004; pointer-events: none;
+    }
+    .preview figcaption { padding: 5px 10px; font-size: 13px; }
+    .preview iframe { display: block; width: 100%; aspect-ratio: 4 / 3; border: 0; background: #070b0c; }
+    @media (max-width: 600px) {
+      .preview { width: min(48vw, 31vh); }
+    }
+    .controls { position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); text-align: center; }
+    button { cursor: pointer; border: 1px solid #ffffff55; border-radius: 24px; background: #202c32; color: white; padding: 10px 20px; font: inherit; }
+    button:hover { background: #36454b; }
+    kbd { color: #c8d4d7; margin-left: 8px; }
+    output { display: block; width: max-content; max-width: 90vw; margin: 0 auto 8px; background: #18232b; border-radius: 5px; padding: 4px 8px; }
+    output:empty { visibility: hidden; }
+  </style>
+</head>
+<body>
+  <main id="table" aria-label="Hand over a table"></main>
+  <figure class="preview">
+    <figcaption>iPhone camera</figcaption>
+    <iframe id="feed" title="Mirrored iPhone camera with hand landmarks" tabindex="-1"></iframe>
+  </figure>
+  <div class="controls">
+    <output id="status" aria-live="polite"></output>
+    <button id="recenter" aria-keyshortcuts="R" title="Center tracking on the current or next reliable hand pose">Recenter <kbd aria-hidden="true">R</kbd></button>
+  </div>
+  <script type="module" src="/tabletop.js"></script>
+</body>
+</html>

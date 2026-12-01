@@ -9,7 +9,10 @@ self.onmessage = async ({data}) => {
    const files = await FilesetResolver.forVisionTasks('/deps/@mediapipe/tasks-vision/wasm');
    const options = {
     baseOptions:{modelAssetPath:'/assets/hand_landmarker.task', delegate:'GPU'},
-    runningMode:'VIDEO', numHands:1, minHandDetectionConfidence:.65, minTrackingConfidence:.65
+    // Retain a candidate through ordinary frame-to-frame motion. The stereo
+    // estimator independently checks identity, palm shape, depth and reprojection.
+    runningMode:'VIDEO', numHands:1, minHandDetectionConfidence:.65, minTrackingConfidence:.65,
+    minHandPresenceConfidence:data.stereo ? .65 : .5
    };
    let delegate = 'GPU';
    try {
