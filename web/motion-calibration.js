@@ -57,14 +57,21 @@ export class MotionCalibration {
  // Returns {rotation, axisGain, axisGainBack, originOffset, rest, hand} or {error}.
  result(reach) {
   const {rest, forward, up, down, left, right} = this.points;
-  const x = forward.clone().sub(rest).normalize();
+  // Up is the up-minus-down reach, exactly; left is the left-minus-right reach made square to it; forward is
+  // whatever is square to both. The forward reach does not set a direction. People reach toward the phone,
+  // which is along the camera's line of sight, and with the phone leaning back that line slopes: taking it as
+  // "forward" tilted the whole frame by the phone's lean, so a hand pointing straight down read as leaning.
+  // Up-down and left-right are also the two reaches the camera measures best (across the picture, not in depth).
   const vertical = up.clone().sub(down);
   const sideways = left.clone().sub(right);
-  const z = vertical.clone().addScaledVector(x, -vertical.dot(x)).normalize();
-  const y = z.clone().cross(x);
-  // The three reaches should be roughly at right angles, with left on the operator's left.
-  if (Math.abs(vertical.clone().normalize().dot(x)) > .6 || sideways.clone().normalize().dot(y) < .5) {
-   return {error: sideways.dot(y) < 0 ? 'Left and right looked swapped.' : 'The reaches were not at right angles.'};
+  const reachOut = forward.clone().sub(rest);
+  const z = vertical.clone().normalize();
+  const y = sideways.clone().addScaledVector(z, -sideways.dot(z)).normalize();
+  const x = y.clone().cross(z);
+  // The reaches should be roughly at right angles, with left on the operator's left and forward ahead.
+  if (Math.abs(sideways.clone().normalize().dot(z)) > .6) return {error: 'Up-down and left-right were not at right angles.'};
+  if (reachOut.dot(x) < .3 * reachOut.length()) {
+   return {error: reachOut.dot(x) < 0 ? 'Left and right looked swapped.' : 'The forward reach was not forward.'};
   }
   // Columns x, y, z turn workspace axes into camera directions; the inverse is what the control needs.
   const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z)).invert();
