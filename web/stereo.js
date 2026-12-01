@@ -143,6 +143,21 @@ const isDark = gray => {
   return bright < gray.length / 29 * .02;
 };
 
+
+// Why a lens's hand would be refused by skeleton() in binocular-hand.js (same thresholds), for diagnostics.
+function lensReport(result) {
+  const image = result?.landmarks?.[0], world = result?.world?.[0], label = result?.handedness?.[0]?.[0];
+  if (!image || !world) return {found:false};
+  const palm = [0,5,9,13,17];
+  const width = Math.hypot(world[5].x-world[17].x, world[5].y-world[17].y, world[5].z-world[17].z);
+  return {found:true, side:label?.categoryName, score:label ? +label.score.toFixed(2) : null,
+    palmInView:palm.every(i => [image[i].x,image[i].y].every(v => v >= .015 && v <= .985)),
+    lowest:+Math.max(...palm.map(i => image[i].y)).toFixed(2), width:+width.toFixed(3),
+    // Wrist to middle knuckle in the picture (x right, y down, in picture heights), and thumb tip to index tip.
+    dir:[+((image[9].x-image[0].x)*16/9).toFixed(3), +(image[9].y-image[0].y).toFixed(3)],
+    pinchGap:+Math.hypot(world[4].x-world[8].x, world[4].y-world[8].y, world[4].z-world[8].z).toFixed(3)};
+}
+
 async function processFrame(response) {
   const startedAt = performance.now();
   const frameId = response.headers.get('X-Stereo-Frame');
@@ -177,6 +192,8 @@ async function processFrame(response) {
     type:'stereo-pose', binocular:true, pose, trackingResult:pose ? {...ref.result,world:[pose.world]} : null,
     position:pose?.position ?? null, receivedAt, width, height, darkCamera, receiverAgeMs,
     processingMs:performance.now()-startedAt, trackingStatus,
+    // Diagnostics only: what each lens's detector reported, so a rejected hand can be explained.
+    lenses:[left,right].map(view => lensReport(view.result)),
   });
   const rig = geometry;
   let pose = null;

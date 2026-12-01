@@ -88,6 +88,24 @@ let input = null;
 let lastFrame = -Infinity;
 let frameTimes = [];
 let feedStatus = null;
+let lenses = null;  // what each phone lens's hand detector reported for the latest frame (diagnostics)
+// Why the hand is not being tracked, in words, from the per-lens reports (thresholds as in binocular-hand.js).
+function whyNoHand() {
+ if (!lenses) return 'Show one hand to both rear cameras.';
+ const parts = [];
+ for (const [name, lens] of [['wide lens', lenses[0]], ['second lens', lenses[1]]]) {
+  if (!lens?.found) parts.push(`${name}: no hand found`);
+  else if (!lens.palmInView) parts.push(`${name}: palm cut off at the edge of the picture`);
+  else if (lens.score < .74) parts.push(`${name}: cannot tell left hand from right (${Math.round(100 * lens.score)}%)`);
+  else if (!(lens.width > .035 && lens.width < .125)) {
+   parts.push(`${name}: palm reads ${(100 * lens.width).toFixed(1)} cm wide (accepted: 3.5 to 12.5)`);
+  }
+ }
+ if (!parts.length && lenses[0]?.found && lenses[1]?.found && lenses[0].side !== lenses[1].side) {
+  parts.push('the two lenses disagree on left hand or right');
+ }
+ return parts.length ? 'Not tracked. ' + parts.join('; ') + '.' : 'Hand seen by both lenses, but their two estimates of it disagree.';
+}
 let darkCamera = null;
 let mouseOpen = true;
 const mouseGrip = new Vector3();
@@ -288,6 +306,7 @@ window.addEventListener('message', event => {
  if (!Number.isFinite(age) || age < 0 || age > 1000) return;
  lastFrame = now;
  feedStatus = frame.trackingStatus;
+ lenses = frame.lenses ?? null;
  darkCamera = frame.darkCamera;
  if (age > FRAME_MAX_AGE_MS) return;
  motion.ingest(frame, now - age);
@@ -354,7 +373,8 @@ function finishCalibration() {
  const cm = value => Math.round(100 * value);
  calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
   `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down. ` +
-  'At 1×, wrist motion maps meter for meter inside the arm workspace.';
+  `Your full reach is the arm's full reach (${result.axisGain.x.toFixed(1)}× forward, ` +
+  `${result.axisGain.y.toFixed(1)}× sideways, ${result.axisGain.z.toFixed(1)}× up and down).`;
 }
 element('calibrate').onclick = () => {
  if (!motion || !state) return;
@@ -469,7 +489,7 @@ function updateHud(now, active) {
   : 'Hand ready');
  text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
-  : !orientation ? 'Show one hand to both rear cameras.'
+  : !orientation ? whyNoHand()
   : !position ? 'Depth lost for too long. Turn your palm toward the phone.'
   : calibrating ? calibrating.step.prompt
   : active ? 'The gripper follows your palm normal. Pinch any fingertip to close.'

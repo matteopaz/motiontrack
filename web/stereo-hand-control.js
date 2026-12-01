@@ -338,8 +338,8 @@ export class StereoHandControl {
   if (this.restPoint) {
    // Absolute: the calibrated rest point is the arm's start pose.
    this.anchor = this.restPoint.clone();
-   this.origin = this.center.clone();
-   if (!this.binocular) this.origin.add(this.originOffset);
+   // The calibrated ranges apply to both pipelines: the operator's reach is matched to the arm's (user, 12-01).
+   this.origin = this.center.clone().add(this.originOffset);
   } else {
    this.anchor = this.position.latest.value.clone();
    this.origin = this.renderPosition.clone();
@@ -384,7 +384,7 @@ export class StereoHandControl {
 
  target(output = new Vector3()) {
   output.copy(this.position.latest.value).sub(this.anchor).applyQuaternion(this.cameraToWorkspace);
-  if (!this.binocular) output.multiply(this.axisScale(output));
+  output.multiply(this.axisScale(output));
   return output.multiplyScalar(this.gain).add(this.origin);
  }
 
