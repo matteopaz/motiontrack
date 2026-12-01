@@ -361,7 +361,12 @@ test('with the pinch gesture, thumb to index finger closes the gripper and a fis
  assert.equal(control.gripOpen, false);  // stays closed until the fingers are clearly apart
  feed(pinched(.07));
  feed(pinched(.07));
- assert.equal(control.gripOpen, true);
+ assert.equal(control.gripOpen, false);  // two open frames are not enough: a closed pinch is sticky
+ feed(pinched(.012));                    // and a break starts the count again
+ for (let i = 0; i < 3; i++) feed(pinched(.07));
+ assert.equal(control.gripOpen, false);
+ for (let i = 0; i < 3; i++) feed(pinched(.07));
+ assert.equal(control.gripOpen, true);   // clearly apart for 0.13 s
 });
 
 test('the pinch state is kept while the fingertips are out of the picture or the hand is uncertain', () => {
@@ -385,7 +390,6 @@ test('the pinch state is kept while the fingertips are out of the picture or the
  assert.equal(control.gripOpen, false);
  for (let i = 0; i < 3; i++) control.ingest({}, time += 33);         // hand not found at all
  assert.equal(control.gripOpen, false);
- feed(pinched(.07));
- feed(pinched(.07));
- assert.equal(control.gripOpen, true);                               // seen clearly again
+ for (let i = 0; i < 12; i++) feed(pinched(.07));
+ assert.equal(control.gripOpen, true);                               // seen clearly apart again for long enough
 });

@@ -15,7 +15,10 @@ const CAMERA_AXIS = Object.freeze(new Vector3(-1, 0, 0));
 // which it opens again, and a score clear enough to open on a single frame.
 const GRIP_GESTURES = {
  fist: {score: openness, close: FIST_OPENNESS, open: .70, clear: .92},
- pinch: {score: pinchGap, close: .45, open: .72, clear: 1.},
+ // A closed pinch is sticky, so it survives moving the hand: it opens only after the fingertips have read
+ // clearly apart (open) for releaseMs without a break, and never while the hand moves faster than
+ // releaseMaxSpeed (m/s), when blur spreads the fingertips.
+ pinch: {score: pinchGap, close: .45, open: .76, clear: Infinity, releaseMs: 130, releaseMaxSpeed: .45},
 };
 
 // Hand local +Y points along the fingers and +Z points out of the palm.
@@ -190,6 +193,7 @@ export class StereoHandControl {
   this.fusion = null;
   this.cameraRevision = null;
   this.gripCandidateAt = null;
+  this.releaseSince = null;
  }
 
  ingest(frame, time) {
@@ -243,7 +247,15 @@ export class StereoHandControl {
    : tipsSeen && label.score >= .8 ? gesture.score(world) : null;
   const wantsToggle = gripScore !== null && (this.gripOpen ? gripScore <= gesture.close : gripScore >= gesture.open);
   const clearRelease = !this.gripOpen && label.score >= .90 && gripScore >= gesture.clear;
-  if (!wantsToggle) {
+  if (!this.gripOpen && gesture.releaseMs) {
+   const moving = (this.position.velocity?.length() ?? 0) > gesture.releaseMaxSpeed;
+   if (!wantsToggle || moving) this.releaseSince = null;
+   else if ((this.releaseSince ??= time) <= time - gesture.releaseMs) {
+    this.gripOpen = true;
+    this.releaseSince = null;
+   }
+   this.gripCandidateAt = null;
+  } else if (!wantsToggle) {
    this.gripCandidateAt = null;
   } else if (clearRelease || (this.gripCandidateAt === previousTime && time - previousTime <= 120)) {
    this.gripOpen = !this.gripOpen;

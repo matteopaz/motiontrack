@@ -40,14 +40,14 @@ test('reaching forward, up, down, left and right gives the workspace axes and th
   assert.ok(camera.clone().applyQuaternion(result.rotation).distanceTo(new Vector3(...workspace)) < .08);
  }
  assert.ok(Math.abs(result.hand.forward - .30) < .01 && Math.abs(result.hand.left + result.hand.right - .38) < .01);
- // One gain per axis, with an offset so that both of the operator's extremes land on the arm's extremes.
+ // Rest is the arm's start (no offset). One gain per axis, the larger of what its two directions need, so
+ // every edge of the arm's range is within the operator's reach.
  const near = (value, expected) => assert.ok(Math.abs(value - expected) < .1, `${value} vs ${expected}`);
  near(result.axisGain.x, .57 / .30);
- near(result.axisGain.y, .76 / .38);
- near(result.axisGain.z, .39 / .34);
- const lands = (handOffset, axis) => result.originOffset[axis] + result.axisGain[axis] * handOffset;
- assert.ok(Math.abs(lands(.20, 'y') - .38) < .02 && Math.abs(lands(-.18, 'y') + .38) < .02);  // left, right
- assert.ok(Math.abs(lands(.22, 'z') - .30) < .02 && Math.abs(lands(-.12, 'z') + .09) < .02);  // up, down
+ near(result.axisGain.y, .38 / .18);   // right needs more than left (.38 / .20)
+ near(result.axisGain.z, .30 / .22);   // up needs more than down (.09 / .12)
+ assert.ok(result.originOffset.length() < 1e-9 && result.axisGainBack.equals(result.axisGain));
+ assert.ok(result.axisGain.y * .20 >= .38 - .02 && result.axisGain.z * .12 >= .09);  // the other edges too
  assert.ok(result.rest.distanceTo(rest) < .005);
 });
 
@@ -77,4 +77,27 @@ test('with a calibrated rest point the mapping is absolute: rest is the arm’s 
  assert.ok(at(.3, 0, 0).distanceTo(new Vector3(-.24 + .6, 0, .9)) < 1e-9);
  assert.ok(at(0, .1, .1).distanceTo(new Vector3(-.24, .3, 1.05)) < 1e-9);
  assert.ok(at(0, -.1, -.1).distanceTo(new Vector3(-.24, -.1, .85)) < 1e-9);
+});
+
+test('a phone leaning back does not tilt the frame: a hand pointing straight down reads as straight down', () => {
+ // The phone looks up at the operator by 30 degrees. Camera frame: x toward the camera, y to the picture's
+ // right, z up the picture. In it, true up is (-sin, 0, cos) and true forward (level, toward the phone) is
+ // (cos, 0, sin). The operator reaches "forward" along the line of sight, straight at the lens: (1, 0, 0).
+ const tilt = Math.PI / 6, sin = Math.sin(tilt), cos = Math.cos(tilt);
+ const trueUp = new Vector3(-sin, 0, cos), trueForward = new Vector3(cos, 0, sin), trueLeft = new Vector3(0, 1, 0);
+ const home = new Vector3(-.6, 0, 0);
+ const calibration = new MotionCalibration();
+ calibration.points = {
+  rest: home.clone(), forward: home.clone().add(new Vector3(.30, 0, 0)),
+  up: home.clone().addScaledVector(trueUp, .20), down: home.clone().addScaledVector(trueUp, -.12),
+  left: home.clone().addScaledVector(trueLeft, .20), right: home.clone().addScaledVector(trueLeft, -.18),
+ };
+ const result = calibration.result({forward: .5, up: .3, down: .1, left: .3, right: .3});
+ assert.equal(result.error, undefined);
+ const seen = direction => direction.clone().applyQuaternion(result.rotation);
+ assert.ok(seen(trueUp.clone().negate()).distanceTo(new Vector3(0, 0, -1)) < 1e-6);  // down is down
+ assert.ok(seen(trueForward).distanceTo(new Vector3(1, 0, 0)) < 1e-6);               // level forward is +x
+ assert.ok(seen(trueLeft).distanceTo(new Vector3(0, 1, 0)) < 1e-6);
+ // The reach at the lens slopes down by the tilt; only its level part counts as forward reach.
+ assert.ok(Math.abs(result.hand.forward - .30 * cos) < 1e-6);
 });

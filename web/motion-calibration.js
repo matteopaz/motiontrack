@@ -17,7 +17,7 @@ const MIN_SAMPLES = 6;
 const MIN_REACH = .08;      // a reach must end at least this far from rest ...
 const MIN_MOVE = .06;       // ... and from the previous captured point
 const READ_MS = 900;        // time to read a prompt before a capture can happen
-const GAIN_RANGE = [.5, 6];
+const GAIN_RANGE = [1, 4];
 
 export class MotionCalibration {
  constructor() {
@@ -57,14 +57,21 @@ export class MotionCalibration {
  // Returns {rotation, axisGain, axisGainBack, originOffset, rest, hand} or {error}.
  result(reach) {
   const {rest, forward, up, down, left, right} = this.points;
-  const x = forward.clone().sub(rest).normalize();
+  // Up is the up-minus-down reach, exactly; left is the left-minus-right reach made square to it; forward is
+  // whatever is square to both. The forward reach does not set a direction. People reach toward the phone,
+  // which is along the camera's line of sight, and with the phone leaning back that line slopes: taking it as
+  // "forward" tilted the whole frame by the phone's lean, so a hand pointing straight down read as leaning.
+  // Up-down and left-right are also the two reaches the camera measures best (across the picture, not in depth).
   const vertical = up.clone().sub(down);
   const sideways = left.clone().sub(right);
-  const z = vertical.clone().addScaledVector(x, -vertical.dot(x)).normalize();
-  const y = z.clone().cross(x);
-  // The three reaches should be roughly at right angles, with left on the operator's left.
-  if (Math.abs(vertical.clone().normalize().dot(x)) > .6 || sideways.clone().normalize().dot(y) < .5) {
-   return {error: sideways.dot(y) < 0 ? 'Left and right looked swapped.' : 'The reaches were not at right angles.'};
+  const reachOut = forward.clone().sub(rest);
+  const z = vertical.clone().normalize();
+  const y = sideways.clone().addScaledVector(z, -sideways.dot(z)).normalize();
+  const x = y.clone().cross(z);
+  // The reaches should be roughly at right angles, with left on the operator's left and forward ahead.
+  if (Math.abs(sideways.clone().normalize().dot(z)) > .6) return {error: 'Up-down and left-right were not at right angles.'};
+  if (reachOut.dot(x) < .3 * reachOut.length()) {
+   return {error: reachOut.dot(x) < 0 ? 'Left and right looked swapped.' : 'The forward reach was not forward.'};
   }
   // Columns x, y, z turn workspace axes into camera directions; the inverse is what the control needs.
   const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z)).invert();
@@ -74,17 +81,15 @@ export class MotionCalibration {
    left: along(left, rest, y), right: along(rest, right, y),
   };
   const gain = (arm, operator) => Math.min(GAIN_RANGE[1], Math.max(GAIN_RANGE[0], arm / Math.max(operator, .02)));
-  // One gain per axis: the arm's whole range along it over the operator's. Sideways and up-down are mapped
-  // range onto range (the operator's right-to-left onto the arm's, lowest-to-highest onto the arm's), so both
-  // ends land on the arm's ends without a change of gain at the rest point; `originOffset` is where the rest
-  // point lands relative to the arm's start for that to hold. Forward runs from rest to the forward extreme.
-  const span = (armA, armB, handA, handB) => {
-   const g = gain(armA + armB, handA + handB);
-   return [g, (armA - armB) / 2 - g * (handA - handB) / 2];
-  };
-  const [gy, oy] = span(reach.left, reach.right, hand.left, hand.right);
-  const [gz, oz] = span(reach.up, reach.down, hand.up, hand.down);
-  const axisGain = new Vector3(gain(reach.forward, hand.forward), gy, gz);
-  return {rotation, axisGain, axisGainBack: axisGain.clone(), originOffset: new Vector3(0, oy, oz), rest: rest.clone(), hand};
+  // The hand at rest is the arm at its start, exactly, so nothing moves on Enable. Each axis has one gain, the
+  // same both ways (no change of feel at the rest point), and it is the larger of what the two directions
+  // need: the arm's reach that way over the operator's. So every edge of the arm's range can be reached, and
+  // the nearer edge (typically the table, a few centimetres below the start) is reached early rather than
+  // only at the very end of the operator's reach.
+  const axisGain = new Vector3(
+   gain(reach.forward, hand.forward),
+   Math.max(gain(reach.left, hand.left), gain(reach.right, hand.right)),
+   Math.max(gain(reach.up, hand.up), gain(reach.down, hand.down)));
+  return {rotation, axisGain, axisGainBack: axisGain.clone(), originOffset: new Vector3(), rest: rest.clone(), hand};
  }
 }

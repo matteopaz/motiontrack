@@ -149,17 +149,11 @@ function build(buffer) {
  orbit.saveState();
  motion = new StereoHandControl(home, element('gain').valueAsNumber);
  motion.gripGesture = 'pinch';
- // Losing stereo depth must not stop the arm: hold the last depth for 2 s, so the two directions across the
- // picture keep following and only the one along depth freezes.
- motion.depthHoldMs = 2000;
- // Filtering, set from a 10 s recording of live use (2026-11-30): the camera gives 28 poses a second, the stock
- // filter's time constant is under one camera frame, and single display frames jumped by up to 17 cm and 26 deg.
- Object.assign(motion, {smoothing: 2.2, maxSpeed: 1.5, easeSpeed: .4, rayCompensation: true,
-  // Orientation has to match the hand quickly: lighter filtering than position, and a high turn cap.
-  rotationSmoothing: 1.2, maxTurn: 12, easeTurn: 4});
+ // Hand filtering is the control's stock one (user, 2026-12-01 00:10: "go back to old perception"). The
+ // heavier smoothing, speed caps, line-of-sight correction and 2 s depth hold are options on the control, off.
  try {
   const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
-  if (saved?.offset) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
+  if (saved?.version === CALIBRATION_VERSION) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
    new Vector3().fromArray(saved.back), new Vector3().fromArray(saved.rest), new Vector3().fromArray(saved.offset));
  } catch { /* no usable saved calibration */ }
  const select = element('task');
@@ -189,7 +183,7 @@ function restart() {
  motion.enabled = motion.started = false;
  motion.renderPosition.copy(home);
  motion.renderVelocity.set(0, 0, 0);
- motion.renderRotation.copy(palmDownRotation).multiply(fingersToGrip.clone().invert());  // fingers down
+ motion.renderRotation.copy(palmDownRotation);
  motion.gripOpen = mouseOpen = true;
  mouseGrip.copy(home);
  pointerKnown = false;
@@ -338,13 +332,16 @@ element('enable').onclick = () => {
 };
 // Calibration by moving the hand: rest, then reach forward, up, down, left and right. It replaces Recenter.
 let calibrating = null, calibrationNote = '';
+// Bumped when the calibration's meaning changes, so an older saved one is not reused.
+const CALIBRATION_VERSION = 3;
 const CALIBRATION_KEY = 'panda-motion-calibration';
 function armReach() {
  // How far the arm can go from its start pose: forward to full extension (fingertips at the reach radius from
  // the shoulder), up, down and sideways to the edges of its box.
  const {y, z} = state.limits;
  return {
-  forward: state.reach.forward_x - home.x, up: z[1] - home.z, down: home.z - z[0],
+  // Up is limited to 30 cm above the start: no task needs more, and a smaller range means a gentler gain.
+  forward: state.reach.forward_x - home.x, up: Math.min(z[1] - home.z, .30), down: home.z - z[0],
   left: y[1] - home.y, right: home.y - y[0],
  };
 }
@@ -359,7 +356,8 @@ function finishCalibration() {
  element('gain').value = 1;
  element('gain').dispatchEvent(new Event('input'));
  localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), gain: result.axisGain.toArray(),
-  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray()}));
+  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray(),
+  version: CALIBRATION_VERSION}));
  const cm = value => Math.round(100 * value);
  calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
   `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down. ` +
@@ -407,7 +405,6 @@ window.addEventListener('keydown', event => {
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
-const fingersToGrip = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
 const hudRotation = new Quaternion(), hudHome = new Quaternion(), hudAxis = new Vector3();
 const palmUndo = palmDownRotation.clone().invert();
 // Turn about the vertical (degrees, counter-clockwise positive seen from above) and lean from it, of a rotation.
@@ -431,7 +428,7 @@ function updateHud(now, active) {
  // What the page reads from the hand, and what the gripper actually did, so a turn that does not come through
  // can be traced to tracking (hand number does not change) or to the arm (hand changes, gripper does not).
  const handPose = input === 'phone' && motion && motion.rotation.recent(now) ? turnAndLean(
-  hudRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace).multiply(fingersToGrip).multiply(palmUndo)) : null;
+  hudRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace).multiply(palmUndo)) : null;
  const [gw, gx, gy, gz] = state?.eef.q ?? [];
  const [hw, hx, hy, hz] = state?.home.q ?? [];
  const gripPose = live ? turnAndLean(hudRotation.set(gx, gy, gz, gw).multiply(hudHome.set(hx, hy, hz, hw).invert())) : null;
@@ -480,11 +477,11 @@ function updateHud(now, active) {
  text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
-  : !position ? 'Depth lost for too long. Turn your palm toward the phone.'
+  : !position ? 'Translation holds until stereo depth returns.'
   : calibrating ? calibrating.step.prompt
-  : active ? 'The gripper points where your fingers point. Roll your forearm to spin it.'
+  : active ? 'Palm down with fingers forward points the gripper straight down.'
   : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')
-  : (calibrationNote ? calibrationNote + ' ' : '') + 'Point your fingers down and enable control. The arm goes to where your hand is in its range.');
+  : (calibrationNote ? calibrationNote + ' ' : '') + 'Hold your palm down, fingers forward, and enable control. The arm goes to where your hand is in its range.');
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);
@@ -553,11 +550,9 @@ function draw(now) {
  if (active) {
   target.copy(mouse ? mouseGrip : motion.renderPosition);
   if (mouse) rotation.setFromAxisAngle(vertical, mouseYaw).multiply(palmDownRotation);
-  // The gripper's fingers point where the hand's fingers point (user decision, late 2026-11-30): fingers down
-  // is gripper down, a flat hand is a level gripper pointing forward, and rolling the forearm about the fingers
-  // spins the gripper about its own axis, which is the last joint. The gripper's x stays the hand's x. The sim
-  // reads a rotation as "gripper along the palm's normal", hence the quarter turn about the hand's x here.
-  else rotation.copy(motion.renderRotation).multiply(fingersToGrip);
+  // The gripper is the hand, rigidly: palm down with fingers forward is gripper straight down, and it turns
+  // and tilts with the hand (the gripper points the way the palm faces). User choice, 2026-12-01 00:10.
+  else rotation.copy(motion.renderRotation);
   if (!mouse) {
    target.copy(clampReach(motion.renderPosition));
   }

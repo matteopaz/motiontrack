@@ -18,19 +18,16 @@ const preview = element('stereoFrame');
 const viewport = element('simulation');
 const center = new Vector3(...HAND_HOME);
 const motion = new StereoHandControl(center, element('gain').valueAsNumber);
-// Same hand control as the Panda page: thumb-to-index pinch to grab, depth held for 2 s when stereo drops out,
-// and a calibration by moving the hand (below) in place of Recenter.
+// Same hand control as the Panda page: thumb-to-index pinch to grab and a calibration by moving the hand
+// (below) in place of Recenter. Filtering is the control's stock one.
 motion.gripGesture = 'pinch';
-motion.depthHoldMs = 2000;
-// Filtering, set from a 10 s recording of live use (2026-11-30): the camera gives 28 poses a second, the stock
-// filter's time constant is under one camera frame, and single display frames jumped by up to 17 cm and 26 deg.
-Object.assign(motion, {smoothing: 2.2, maxSpeed: 1.5, easeSpeed: .4, rayCompensation: true,
- rotationSmoothing: 1.2, maxTurn: 12, easeTurn: 4});
+// Bumped when the calibration's meaning changes, so an older saved one is not reused.
+const CALIBRATION_VERSION = 3;
 const CALIBRATION_KEY = 'hand-motion-calibration';
 let calibrating = null, calibrationNote = '';
 try {
  const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
- if (saved?.offset) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
+ if (saved?.version === CALIBRATION_VERSION) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
   new Vector3().fromArray(saved.back), new Vector3().fromArray(saved.rest), new Vector3().fromArray(saved.offset));
 } catch { /* no usable saved calibration */ }
 const scene = new Scene();
@@ -223,7 +220,8 @@ function finishCalibration() {
  element('gain').value = 1;
  element('gain').dispatchEvent(new Event('input'));
  localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), gain: result.axisGain.toArray(),
-  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray()}));
+  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray(),
+  version: CALIBRATION_VERSION}));
  const cm = value => Math.round(100 * value);
  calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
   `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down.`;
@@ -285,9 +283,9 @@ function updateHud(now, active, open) {
  text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
-  : !position ? 'Depth lost for too long. Show your palm to the phone.'
+  : !position ? 'Translation holds until stereo depth returns.'
   : calibrating ? calibrating.step.prompt
-  : active && position.source === 'bridge' ? 'Movement across the picture still works; depth is held.'
+  : active && position.source === 'bridge' ? 'Side-to-side and vertical movement still work.'
   : active && position.source === 'mono' ? 'Using hand scale until stereo depth returns.'
   : active ? 'Pinch thumb and index finger together to grab; spread them to release.'
   : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')

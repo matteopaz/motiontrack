@@ -96,16 +96,14 @@ def test_targets_are_kept_over_the_table(sim):
     limits = sim.limits()
     wrist = lambda: sim.target_p + sim.target_r @ sim.wrist_local - sim.shoulder
     lean = lambda: np.degrees(np.arccos(-sim.target_r[2, 2]))
-    # The box's far corner is beyond the arm: the target is pulled in to the reach. On our controller the
-    # gripper is never tipped to reach further: its direction stays the palm's normal.
+    # The box's far corner is beyond the arm: the target is pulled in to the reach.
     assert sim.target_p[0] < limits['x'][1] and sim.target_p[1] > limits['y'][0]
     assert np.linalg.norm(wrist()) <= sim.reach_radius + 1e-9
-    np.testing.assert_allclose(sim.target_r[:, 2], [0, 0, -1], atol=1e-9)
+    np.testing.assert_allclose(sim.target_r[:, 2], [0, 0, -1], atol=1e-9)  # no tipping at the far edge
     assert abs(sim.target_p[2] - limits['z'][0]) < 1e-9 and limits['z'][0] > sim.table_z
-    # Close to the base the wrist keeps its distance from the shoulder, again without tipping.
+    # Close to the base it tips back toward the base and the wrist keeps its distance from the shoulder.
     sim.set_target([-5, 0, 5], HAND_PALM_DOWN, True)
-    assert abs(sim.target_p[2] - limits['z'][1]) < 1e-9
-    np.testing.assert_allclose(sim.target_r[:, 2], [0, 0, -1], atol=1e-9)
+    assert abs(sim.target_p[2] - limits['z'][1]) < 1e-9 and sim.target_r[0, 2] < 0
     assert np.linalg.norm(wrist()[:2]) >= panda_sim.REACH_INNER - 1e-9
     assert np.linalg.norm(wrist()) <= sim.reach_radius + 1e-9
     # Well inside the reach nothing is changed.

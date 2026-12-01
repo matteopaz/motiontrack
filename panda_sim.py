@@ -57,7 +57,9 @@ REACH_RADIUS = .67
 ELBOW_PAST_STRAIGHT = np.radians(-24)
 UNJAM_STEPS = (12, 10)  # control steps pushing out, then resting
 REACH_RADIUS_OURS = .715
-# On our controller the gripper is never tipped automatically: its direction must stay the palm's normal.
+# On our controller the gripper is not tipped automatically at the FAR edge: with tipping, low far targets ended
+# 5 to 39 cm short with a wrist joint on its stop (2026-12-01). Near the base it is tipped back (EDGE_TILT[0]),
+# which is what lets the gripper come back to the near edge of the table.
 EDGE_TILT_OUT_OURS = 0
 # Closest the wrist may come to the vertical line through the shoulder.
 REACH_INNER = .20
@@ -65,7 +67,7 @@ REACH_INNER = .20
 EDGE_TILT = (40, 70)
 # Largest lean of the gripper from straight down, degrees (Tool Hang needs more to hook the tool).
 MAX_TILT = 30
-MAX_TILT_OURS = 90  # up to a level gripper (palm facing sideways); beyond that the arm cannot follow
+MAX_TILT_OURS = 45  # as in the 21:02 Square success; beyond this the wrist runs into its joint stops
 
 # The block task's five blocks, shrunk to fit the Panda's 8 cm gripper and
 # pulled in to stay inside its reach. (name, rgb, full size, x, y)
@@ -269,7 +271,7 @@ class PandaSim:
         ours = self.controller == 'ours'
         self.reach_radius = self.spec.get('reach_radius', REACH_RADIUS_OURS if ours else REACH_RADIUS)
         self.edge_out = self.spec.get('edge_out', EDGE_TILT_OUT_OURS if ours else EDGE_TILT[1])
-        self.edge_in = 0 if ours else EDGE_TILT[0]
+        self.edge_in = EDGE_TILT[0]
         self.max_tilt = np.radians(self.spec.get('max_tilt', MAX_TILT_OURS if self.controller == 'ours' else MAX_TILT))
         # The wrist (where the last three joint axes meet) seen from the grip site, in the gripper's frame.
         self.wrist_local = self.home_r.T @ (self.data.body('robot0_link6').xpos - self.home_p)
