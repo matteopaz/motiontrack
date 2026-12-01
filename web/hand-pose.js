@@ -6,6 +6,16 @@ const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
 const angle = (a, b) => new Quaternion().fromArray(a).angleTo(new Quaternion().fromArray(b));
 const vector = p => new Vector3(p.x, p.y, p.z);
 
+// Gap between the thumb tip and the index fingertip, as a fraction of the palm's width (index knuckle to little
+// finger knuckle): about 0.1 to 0.2 when they touch, 1 or more with the hand open.
+export function pinchGap(world) {
+ const points = [4, 8, 5, 17].map(i => world?.[i]);
+ if (points.some(p => !p || ![p.x, p.y, p.z].every(Number.isFinite))) return null;
+ const [thumb, index, first, last] = points.map(vector);
+ const palm = first.distanceTo(last);
+ return palm > 1e-6 ? thumb.distanceTo(index) / palm : null;
+}
+
 export function openness(world) {
  let total = 0;
  for (const [mcp, pip, tip] of [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]]) {

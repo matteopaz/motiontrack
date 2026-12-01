@@ -3,12 +3,13 @@
 // sent to panda_server.py as the gripper target, and the streamed scene is drawn.
 import {
  AgXToneMapping, BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DirectionalLight,
- HemisphereLight, MathUtils, Mesh, MeshBasicMaterial, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera,
+ HemisphereLight, MathUtils, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera,
  Plane, PlaneGeometry, Quaternion, Raycaster, RingGeometry, Scene, SphereGeometry, SRGBColorSpace, Vector2,
  Vector3, WebGLRenderer,
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
+import {CALIBRATION_STEPS, MotionCalibration} from './motion-calibration.js';
 
 const element = id => document.getElementById(id);
 const text = (id, value) => {
@@ -18,6 +19,8 @@ const text = (id, value) => {
 const receiver = 'http://127.0.0.1:8765';
 // One sim process per port; `?port=8002` lets several tasks stay open in separate tabs.
 const port = Number(new URLSearchParams(location.search).get('port')) || 8001;
+const HAND_PAGE = '__hand';
+let wantedTask = new URLSearchParams(location.search).get('task');
 const simulator = `ws://127.0.0.1:${port}/ws`;
 const preview = element('stereoFrame');
 const viewport = element('simulation');
@@ -62,7 +65,7 @@ new ResizeObserver(([entry]) => {
 
 // Target marker: where the gripper is being asked to go.
 const targetDot = new Mesh(new SphereGeometry(.009, 20, 14), new MeshBasicMaterial({
- color: 0xf3fff0, transparent: true, opacity: .75, depthTest: false,
+ color: 0xff2a1f, transparent: true, opacity: .9, depthTest: false,
 }));
 const targetRing = new Mesh(new RingGeometry(.021, .024, 40), new MeshBasicMaterial({
  color: 0xf3fff0, transparent: true, opacity: .7, depthWrite: false,
@@ -77,6 +80,7 @@ let stateAt = -Infinity;
 let socket = null;
 let motion = null;
 let geoms = [];
+const ARM_OPACITY = .18;
 const home = new Vector3();
 const eef = new Vector3();
 
@@ -118,13 +122,18 @@ function build(buffer) {
  for (const {mesh} of geoms) { scene.remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); }
  geoms = model.geoms.map(geom => {
   const robot = geom.body.startsWith('robot') || geom.body.startsWith('gripper');
+  // Everything of the robot except the two fingers: arm links, stand and the gripper's body.
+  const ghost = (robot || geom.body.startsWith('fixed_mount')) && !geom.body.endsWith('finger');
   const material = new MeshStandardMaterial({
    color: new Color().setRGB(...geom.rgba.slice(0, 3), SRGBColorSpace),
    roughness: robot ? .42 : .7, metalness: robot ? .25 : 0,
-   transparent: geom.rgba[3] < 1, opacity: geom.rgba[3],
+   // The robot is drawn as a faint ghost apart from its fingers, so it does not hide them or the objects.
+   transparent: ghost || geom.rgba[3] < 1, opacity: ghost ? ARM_OPACITY * geom.rgba[3] : geom.rgba[3],
+   depthWrite: !ghost,
   });
   const mesh = new Mesh(geometryFor(geom, buffer), material);
-  mesh.castShadow = geom.type !== 0 && geom.body !== 'world';
+  mesh.castShadow = geom.type !== 0 && geom.body !== 'world' && !ghost;
+  if (ghost) mesh.renderOrder = 1;  // after the opaque scene, so what is behind the arm shows through
   mesh.receiveShadow = true;
   scene.add(mesh);
   return {mesh, name: model.blocks[geom.body]};
@@ -139,8 +148,29 @@ function build(buffer) {
  orbit.update();
  orbit.saveState();
  motion = new StereoHandControl(home, element('gain').valueAsNumber);
+ motion.gripGesture = 'pinch';
+ // Losing stereo depth must not stop the arm: hold the last depth for 2 s, so the two directions across the
+ // picture keep following and only the one along depth freezes.
+ motion.depthHoldMs = 2000;
+ // Filtering, set from a 10 s recording of live use (2026-11-30): the camera gives 28 poses a second, the stock
+ // filter's time constant is under one camera frame, and single display frames jumped by up to 17 cm and 26 deg.
+ Object.assign(motion, {smoothing: 2.2, maxSpeed: 1.5, easeSpeed: .4, rayCompensation: true,
+  // Orientation has to match the hand quickly: lighter filtering than position, and a high turn cap.
+  rotationSmoothing: 1.2, maxTurn: 12, easeTurn: 4});
+ try {
+  const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
+  if (saved?.offset) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
+   new Vector3().fromArray(saved.back), new Vector3().fromArray(saved.rest), new Vector3().fromArray(saved.offset));
+ } catch { /* no usable saved calibration */ }
  const select = element('task');
- select.replaceChildren(...model.tasks.map(({name, label}) => new Option(label, name)));
+ // The last entry is not a robot task: it opens the Hand workspace page (floating hand and blocks).
+ select.replaceChildren(...model.tasks.map(({name, label}) => new Option(label, name)),
+  new Option('Hand (no robot)', HAND_PAGE));
+ // Arriving from the Hand page with ?task=Name: switch to that task once.
+ if (wantedTask && wantedTask !== model.task && model.tasks.some(({name}) => name === wantedTask)) {
+  send({type: 'task', name: wantedTask});
+ }
+ wantedTask = null;
  select.value = model.task;
  select.disabled = false;
  if (!input) setInput('phone');
@@ -152,13 +182,14 @@ function restart() {
  if (!motion) return;
  // The start pose is randomized per episode on the benchmark tasks.
  home.set(...state.home.p);
+ // With a calibration, the hand's rest point is this pose.
  motion.center.copy(home);
  plane.constant = -(state.table_z + .02);
  mouseYaw = 0;
  motion.enabled = motion.started = false;
  motion.renderPosition.copy(home);
  motion.renderVelocity.set(0, 0, 0);
- motion.renderRotation.copy(palmDownRotation);
+ motion.renderRotation.copy(palmDownRotation).multiply(fingersToGrip.clone().invert());  // fingers down
  motion.gripOpen = mouseOpen = true;
  mouseGrip.copy(home);
  pointerKnown = false;
@@ -221,7 +252,7 @@ function setInput(next) {
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
  preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
-  ? 'Move to a block, make a fist to close the gripper, and open to release. Esc pauses.'
+  ? 'Pinch thumb and index finger together to close the gripper, and spread them to release. Esc pauses.'
   : 'Move to aim. Click to close or open the gripper. Scroll up to lift. Q and E turn the gripper.');
  if (next === 'mouse') orbit.reset();
 }
@@ -270,6 +301,12 @@ window.addEventListener('message', event => {
  if (age > FRAME_MAX_AGE_MS) return;
  motion.ingest(frame, now - age);
  frameTimes.push(now);
+ if (calibrating && motion.positionAt(now)) {
+  const sample = motion.position.latest;
+  // Only measured depth counts here: an estimated or held depth would bend the axes.
+  if (sample.source === 'stereo' && sample.time !== calibrating.lastTime && calibrating.push(sample.value, calibrating.lastTime = sample.time) &&
+      calibrating.done) finishCalibration();
+ }
 });
 
 // Pausing stops the arm where it is and leaves the gripper as it was, so a
@@ -292,16 +329,55 @@ element('enable').onclick = () => {
  if (motion.enabled) return pause();
  // Resume from where the gripper actually is, and keep its current grip.
  motion.renderPosition.copy(eef);
- if (motion.enable(performance.now())) motion.gripOpen = !state.closed;
+ if (motion.enable(performance.now())) {
+  motion.gripOpen = !state.closed;
+  // Start from the hand's orientation right now, not from the one left over from before the pause or from
+  // Recenter (which would swing the arm toward that old pose first).
+  motion.renderRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace);
+ }
 };
-element('recenter').onclick = () => {
+// Calibration by moving the hand: rest, then reach forward, up, down, left and right. It replaces Recenter.
+let calibrating = null, calibrationNote = '';
+const CALIBRATION_KEY = 'panda-motion-calibration';
+function armReach() {
+ // How far the arm can go from its start pose: forward to full extension (fingertips at the reach radius from
+ // the shoulder), up, down and sideways to the edges of its box.
+ const {y, z} = state.limits;
+ return {
+  forward: state.reach.forward_x - home.x, up: z[1] - home.z, down: home.z - z[0],
+  left: y[1] - home.y, right: home.y - y[0],
+ };
+}
+function finishCalibration() {
+ const result = calibrating.result(armReach());
+ calibrating = null;
+ if (result.error) {
+  calibrationNote = result.error + ' Press Calibrate to try again.';
+  return;
+ }
+ motion.calibrate(result.rotation, result.axisGain, result.axisGainBack, result.rest, result.originOffset);
+ element('gain').value = 1;
+ element('gain').dispatchEvent(new Event('input'));
+ localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), gain: result.axisGain.toArray(),
+  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray()}));
+ const cm = value => Math.round(100 * value);
+ calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
+  `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down. ` +
+  `Your full reach is the arm's full reach (${result.axisGain.x.toFixed(1)}× forward, ` +
+  `${result.axisGain.y.toFixed(1)}× left, ${result.axisGainBack.y.toFixed(1)}× right, ` +
+  `${result.axisGain.z.toFixed(1)}× up, ${result.axisGainBack.z.toFixed(1)}× down).`;
+}
+element('calibrate').onclick = () => {
  if (!motion || !state) return;
- // Recentering maps the hand's current pose to the gripper's reset pose.
- motion.recenter(performance.now());
+ if (calibrating) { calibrating = null; calibrationNote = 'Calibration cancelled.'; return; }
+ pause();
+ calibrationNote = '';
+ calibrating = new MotionCalibration();
 };
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetScene').onclick = () => send({type: 'reset'});
 element('task').onchange = event => {
+ if (event.target.value === HAND_PAGE) { location.href = '/hand?stereo=1'; return; }
  event.target.disabled = true;
  send({type: 'task', name: event.target.value});
  event.target.blur();
@@ -331,6 +407,16 @@ window.addEventListener('keydown', event => {
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
+const fingersToGrip = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
+const hudRotation = new Quaternion(), hudHome = new Quaternion(), hudAxis = new Vector3();
+const palmUndo = palmDownRotation.clone().invert();
+// Turn about the vertical (degrees, counter-clockwise positive seen from above) and lean from it, of a rotation.
+function turnAndLean(q) {
+ const forward = hudAxis.set(1, 0, 0).applyQuaternion(q);
+ const turn = Math.round(MathUtils.radToDeg(Math.atan2(forward.y, forward.x)));
+ const lean = Math.round(MathUtils.radToDeg(Math.acos(MathUtils.clamp(hudAxis.set(0, 0, 1).applyQuaternion(q).z, -1, 1))));
+ return {turn, lean};
+}
 function updateHud(now, active) {
  const live = Boolean(socket && state && now - stateAt < 500);
  if (live) {
@@ -342,12 +428,21 @@ function updateHud(now, active) {
  }
  const lag = live && state.following ? Math.hypot(...state.target.p.map((v, i) => v - state.eef.p[i])) : null;
  text('lag', lag === null ? 'Lag —' : 'Lag ' + (100 * lag).toFixed(1) + ' cm');
+ // What the page reads from the hand, and what the gripper actually did, so a turn that does not come through
+ // can be traced to tracking (hand number does not change) or to the arm (hand changes, gripper does not).
+ const handPose = input === 'phone' && motion && motion.rotation.recent(now) ? turnAndLean(
+  hudRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace).multiply(fingersToGrip).multiply(palmUndo)) : null;
+ const [gw, gx, gy, gz] = state?.eef.q ?? [];
+ const [hw, hx, hy, hz] = state?.home.q ?? [];
+ const gripPose = live ? turnAndLean(hudRotation.set(gx, gy, gz, gw).multiply(hudHome.set(hx, hy, hz, hw).invert())) : null;
+ text('handTurn', (handPose ? `Hand turn ${handPose.turn}° · lean ${handPose.lean}°` : 'Hand turn — · lean —') +
+  (gripPose ? ` → gripper ${gripPose.turn}°` : ''));
  if (live) text('objectStatus', (state.closed ? 'Gripper closed' : 'Gripper open') +
   ' · ' + Math.round(1000 * state.opening) + ' mm');
  element('objectStatus').dataset.selected = String(live && state.closed && state.opening > .012);
  if (!live) {
   element('motionStatus').dataset.active = 'false';
-  element('enable').disabled = element('recenter').disabled = true;
+  element('enable').disabled = element('calibrate').disabled = true;
   text('motionStatus', model ? 'Panda sim disconnected' : 'Connecting to the Panda sim');
   text('handHint', 'Start it with “npm run panda”.');
   return;
@@ -368,8 +463,9 @@ function updateHud(now, active) {
  const position = motion.positionAt(now);
  const ready = Boolean(orientation && position);
  const receiving = now - lastFrame < 600;
- element('enable').disabled = !motion.enabled && !ready;
- element('recenter').disabled = !motion.canRecenter(now);
+ element('enable').disabled = Boolean(calibrating) || !motion.calibration || (!motion.enabled && !ready);
+ element('calibrate').disabled = !ready && !calibrating;
+ text('calibrate', calibrating ? 'Cancel' : motion.calibration ? 'Recalibrate' : 'Calibrate');
  element('motionStatus').dataset.active = String(active);
  text('enable', motion.enabled ? 'Pause control' : 'Enable control');
  text('motionStatus', !receiving ? 'Waiting for iPhone'
@@ -377,15 +473,18 @@ function updateHud(now, active) {
   : feedStatus === 'tracker-starting' ? 'Loading hand tracker'
   : !orientation ? 'Hand out of view'
   : !position ? 'Depth unavailable'
+  : calibrating ? `Calibrating · step ${calibrating.index + 1} of ${CALIBRATION_STEPS.length}`
   : active ? (position.source === 'bridge' ? 'Following hand · depth held'
    : position.source === 'mono' ? 'Following hand · estimated depth' : 'Following hand')
   : 'Hand ready');
  text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
-  : !position ? 'Translation holds until stereo depth returns.'
-  : active ? 'Palm down with fingers forward points the gripper straight down.'
-  : 'Hold your palm flat with fingers forward, then Recenter and enable control.');
+  : !position ? 'Depth lost for too long. Turn your palm toward the phone.'
+  : calibrating ? calibrating.step.prompt
+  : active ? 'The gripper points where your fingers point. Roll your forearm to spin it.'
+  : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')
+  : (calibrationNote ? calibrationNote + ' ' : '') + 'Point your fingers down and enable control. The arm goes to where your hand is in its range.');
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);
@@ -417,6 +516,24 @@ function updateBenchmark() {
 }
 
 const target = new Vector3();
+const reachOffset = new Vector3();
+const handTarget = new Vector3(), reachClamped = new Vector3();
+// Keep a point inside the box over the table and within the arm's reach from its shoulder
+// (pulled in sideways at the same height), as the sim does.
+function clampReach(point) {
+ const {x, y, z} = state.limits;
+ point.set(MathUtils.clamp(point.x, ...x), MathUtils.clamp(point.y, ...y), MathUtils.clamp(point.z, ...z));
+ // Furthest the fingertips can get from the shoulder; the sim works out the exact limit and gripper tilt.
+ const [cx, cy, cz] = state.reach.center;
+ const dx = point.x - cx, dy = point.y - cy, dz = point.z - cz;
+ const allowed = Math.sqrt(Math.max(state.reach.radius ** 2 - dz ** 2, 0));
+ const horizontal = Math.hypot(dx, dy);
+ if (horizontal > allowed) {
+  point.x = cx + dx * allowed / horizontal;
+  point.y = cy + dy * allowed / horizontal;
+ }
+ return point;
+}
 const rotation = new Quaternion();
 let previous = performance.now();
 let lastHud = -Infinity;
@@ -426,17 +543,23 @@ function draw(now) {
  const mouse = input === 'mouse';
  const usable = Boolean(socket && state && motion && !state.error && state.owner);
  const active = usable && (mouse ? pointerKnown : motion.enabled && motion.ready(now));
+ if (usable && !mouse && motion.enabled && motion.anchor && !motion.restPoint && motion.positionAt(now)) {
+  // Pushing the hand past the edge of the arm's reach slides the mapping along with it, so the arm moves
+  // again as soon as the hand comes back, instead of only after the whole overshoot is undone.
+  motion.target(handTarget);
+  motion.origin.add(reachOffset.copy(clampReach(reachClamped.copy(handTarget))).sub(handTarget));
+ }
  if (usable && !mouse) motion.render(now, dt);
  if (active) {
   target.copy(mouse ? mouseGrip : motion.renderPosition);
   if (mouse) rotation.setFromAxisAngle(vertical, mouseYaw).multiply(palmDownRotation);
-  else rotation.copy(motion.renderRotation);
+  // The gripper's fingers point where the hand's fingers point (user decision, late 2026-11-30): fingers down
+  // is gripper down, a flat hand is a level gripper pointing forward, and rolling the forearm about the fingers
+  // spins the gripper about its own axis, which is the last joint. The gripper's x stays the hand's x. The sim
+  // reads a rotation as "gripper along the palm's normal", hence the quarter turn about the hand's x here.
+  else rotation.copy(motion.renderRotation).multiply(fingersToGrip);
   if (!mouse) {
-   // Keep the hand model inside the reachable box so it cannot wind up
-   // beyond it and then have to be brought all the way back.
-   const {x, y, z} = state.limits;
-   motion.renderPosition.set(MathUtils.clamp(target.x, ...x), MathUtils.clamp(target.y, ...y), MathUtils.clamp(target.z, ...z));
-   target.copy(motion.renderPosition);
+   target.copy(clampReach(motion.renderPosition));
   }
   send({type: 'pose', epoch: state.epoch, p: target.toArray(), q: rotation.toArray(),
    open: mouse ? mouseOpen : motion.gripOpen});

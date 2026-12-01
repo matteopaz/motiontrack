@@ -8,7 +8,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from panda_sim import CONTROL_HZ, TASKS, PandaSim
+from panda_sim import TASKS, PandaSim
 
 ORIGINS = ('http://127.0.0.1:8000', 'http://localhost:8000')
 # Stop following if the page stops sending poses (tab hidden, crash, network).
@@ -21,9 +21,9 @@ last_pose = 0.
 
 
 async def run(app):
-    period = 1 / CONTROL_HZ
     deadline = time.perf_counter()
     while True:
+        period = 1 / sim.rate  # 20 Hz on the benchmark tasks, faster under our controller
         now = time.perf_counter()
         if now - deadline > 4 * period:
             deadline = now
@@ -60,7 +60,7 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get('/api/health')
 def health():
-    return {'ok': True, 'engine': 'robosuite', 'task': sim.task, 'control_hz': CONTROL_HZ}
+    return {'ok': True, 'engine': 'robosuite', 'task': sim.task, 'controller': sim.controller, 'control_hz': sim.rate}
 
 
 @app.websocket('/ws')

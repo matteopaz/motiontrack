@@ -1,4 +1,4 @@
-import {MathUtils, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
+import {MathUtils, Mesh, Quaternion, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera,
  Plane, Raycaster, RingGeometry, Scene, Vector2, Vector3, WebGLRenderer} from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -6,6 +6,7 @@ import {createMeshHand} from './mesh-hand.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
 import {HAND_HOME, TABLE_BOUNDS, resizeHandTableCamera, setupHandTable} from './hand-table-scene.js';
 import {HandBlocks} from './hand-blocks.js';
+import {CALIBRATION_STEPS, MotionCalibration} from './motion-calibration.js';
 
 const element = id => document.getElementById(id);
 const text = (id, value) => {
@@ -17,6 +18,21 @@ const preview = element('stereoFrame');
 const viewport = element('simulation');
 const center = new Vector3(...HAND_HOME);
 const motion = new StereoHandControl(center, element('gain').valueAsNumber);
+// Same hand control as the Panda page: thumb-to-index pinch to grab, depth held for 2 s when stereo drops out,
+// and a calibration by moving the hand (below) in place of Recenter.
+motion.gripGesture = 'pinch';
+motion.depthHoldMs = 2000;
+// Filtering, set from a 10 s recording of live use (2026-11-30): the camera gives 28 poses a second, the stock
+// filter's time constant is under one camera frame, and single display frames jumped by up to 17 cm and 26 deg.
+Object.assign(motion, {smoothing: 2.2, maxSpeed: 1.5, easeSpeed: .4, rayCompensation: true,
+ rotationSmoothing: 1.2, maxTurn: 12, easeTurn: 4});
+const CALIBRATION_KEY = 'hand-motion-calibration';
+let calibrating = null, calibrationNote = '';
+try {
+ const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
+ if (saved?.offset) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
+  new Vector3().fromArray(saved.back), new Vector3().fromArray(saved.rest), new Vector3().fromArray(saved.offset));
+} catch { /* no usable saved calibration */ }
 const scene = new Scene();
 scene.up.set(0, 0, 1);
 const renderer = new WebGLRenderer({antialias: true});
@@ -109,7 +125,7 @@ function setInput(next) {
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
  preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
-  ? 'Move to a block, make a fist to grab, and open to release. Esc pauses.'
+  ? 'Move to a block, pinch thumb and index finger together to grab, and spread them to release. Esc pauses.'
   : 'Move to aim. Click to grab or release. Scroll up to lift.');
  if (next === 'mouse') orbit.reset();
 }
@@ -161,6 +177,12 @@ window.addEventListener('message', event => {
  motion.ingest(frame, now - age);
  if (motion.gripOpen !== wasOpen) gripAcceptedAt = now;
  frameTimes.push(now);
+ if (calibrating && motion.positionAt(now)) {
+  const sample = motion.position.latest;
+  // Only measured depth counts here: an estimated or held depth would bend the axes.
+  if (sample.source === 'stereo' && sample.time !== calibrating.lastTime && calibrating.push(
+      sample.value, calibrating.lastTime = sample.time) && calibrating.done) finishCalibration();
+ }
 });
 
 function pause() {
@@ -169,6 +191,10 @@ function pause() {
  gripAcceptedAt = performance.now();
  blocks.release();
 }
+// The task picker lists the robot tasks too: choosing one opens the Panda page on that task.
+element('task').onchange = event => {
+ if (event.target.value) location.href = '/panda.html?task=' + encodeURIComponent(event.target.value);
+};
 element('phoneMode').onclick = () => setInput('phone');
 element('mouseMode').onclick = () => setInput('mouse');
 element('togglePreview').onclick = () => {
@@ -181,8 +207,32 @@ element('enable').onclick = () => {
  if (motion.enabled) pause();
  else motion.enable(performance.now());
 };
-element('recenter').onclick = () => {
- if (motion.recenter(performance.now())) blocks.release();
+// Calibration by moving the hand: rest, then reach forward, up, down, left and right. The hand at rest is the
+// model hand's home, and each of the operator's extremes is the edge of the table that way.
+function finishCalibration() {
+ const result = calibrating.result({
+  forward: TABLE_BOUNDS.maxX - center.x, left: TABLE_BOUNDS.maxY - center.y, right: center.y - TABLE_BOUNDS.minY,
+  up: .30, down: center.z - deck - .03,
+ });
+ calibrating = null;
+ if (result.error) {
+  calibrationNote = result.error + ' Press Calibrate to try again.';
+  return;
+ }
+ motion.calibrate(result.rotation, result.axisGain, result.axisGainBack, result.rest, result.originOffset);
+ element('gain').value = 1;
+ element('gain').dispatchEvent(new Event('input'));
+ localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), gain: result.axisGain.toArray(),
+  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray()}));
+ const cm = value => Math.round(100 * value);
+ calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
+  `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down.`;
+}
+element('calibrate').onclick = () => {
+ if (calibrating) { calibrating = null; calibrationNote = 'Calibration cancelled.'; return; }
+ pause();
+ calibrationNote = '';
+ calibrating = new MotionCalibration();
 };
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetBlocks').onclick = () => {
@@ -218,8 +268,9 @@ function updateHud(now, active, open) {
  const position = motion.positionAt(now);
  const ready = Boolean(orientation && position);
  const receiving = now - lastFrame < 600;
- element('enable').disabled = !motion.enabled && !ready;
- element('recenter').disabled = !motion.canRecenter(now);
+ element('enable').disabled = Boolean(calibrating) || !motion.calibration || (!motion.enabled && !ready);
+ element('calibrate').disabled = !ready && !calibrating;
+ text('calibrate', calibrating ? 'Cancel' : motion.calibration ? 'Recalibrate' : 'Calibrate');
  element('motionStatus').dataset.active = String(active);
  text('enable', motion.enabled ? 'Pause control' : 'Enable control');
  text('motionStatus', !receiving ? 'Waiting for iPhone'
@@ -227,17 +278,20 @@ function updateHud(now, active, open) {
   : feedStatus === 'tracker-starting' ? 'Loading hand tracker'
   : !orientation ? 'Hand out of view'
   : !position ? 'Depth unavailable'
+  : calibrating ? `Calibrating · step ${calibrating.index + 1} of ${CALIBRATION_STEPS.length}`
   : active ? (position.source === 'bridge' ? 'Following hand · depth held'
    : position.source === 'mono' ? 'Following hand · estimated depth' : 'Following hand')
   : 'Hand ready');
  text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
-  : !position ? 'Translation holds until stereo depth returns.'
-  : active && position.source === 'bridge' ? 'Side-to-side and vertical movement still work.'
+  : !position ? 'Depth lost for too long. Show your palm to the phone.'
+  : calibrating ? calibrating.step.prompt
+  : active && position.source === 'bridge' ? 'Movement across the picture still works; depth is held.'
   : active && position.source === 'mono' ? 'Using hand scale until stereo depth returns.'
-  : active ? 'Hold your palm flat, fingers forward, and select Recenter to align the camera.'
-  : 'Hold your palm flat with fingers forward, then Recenter and enable control.');
+  : active ? 'Pinch thumb and index finger together to grab; spread them to release.'
+  : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')
+  : (calibrationNote ? calibrationNote + ' ' : '') + 'Enable control. The hand goes to where yours is in its range.');
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);

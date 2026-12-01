@@ -6,6 +6,10 @@
  <title>Motiontrack · Hand workspace</title>
  <link rel="icon" href="data:,">
  <link rel="stylesheet" href="/stereo-hand.css">
+ <style>
+  .task { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .83rem; }
+  .task select { flex: 1; font: inherit; color: inherit; background: #282f2a; border: 1px solid #546059; border-radius: 7px; padding: 4px 6px; }
+ </style>
  <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
 </head>
 <body>
@@ -22,11 +26,21 @@
  </header>
  <main id="simulation" aria-label="Tabletop simulation">
   <aside class="control-panel" aria-label="Hand controls">
+   <label class="task">Task
+    <select id="task">
+     <option value="" selected>Hand (no robot)</option>
+     <option value="Blocks">Blocks</option>
+     <option value="Lift">Lift</option>
+     <option value="Can">Can</option>
+     <option value="Square">Square</option>
+     <option value="ToolHang">Tool Hang</option>
+    </select>
+   </label>
    <p id="motionStatus" role="status">Waiting for iPhone</p>
    <p id="handHint">Open Stereo Bridge and show one hand.</p>
    <div class="actions" id="phoneActions">
     <button id="enable" class="primary" disabled>Enable control</button>
-    <button id="recenter" title="Align the camera using your hand held palm-down, with fingers forward." disabled>Recenter</button>
+    <button id="calibrate" title="Teach the page your directions and reach: hold at rest, then reach forward, up, down, left and right." disabled>Calibrate</button>
    </div>
    <label id="gainControl" class="gain">Spatial gain
     <input id="gain" type="range" min="0.1" max="4" step="0.1" value="2">
@@ -49,7 +63,7 @@
    </div>
   </aside>
   <footer class="stage-footer">
-   <p id="controlsHint">Move to a block, make a fist to grab, and open to release.</p>
+   <p id="controlsHint">Move to a block, pinch thumb and index finger together to grab, and spread them to release.</p>
    <div class="actions">
     <button id="resetView" title="Restore operator view">Reset view</button>
     <button id="resetBlocks">Reset blocks</button>

@@ -1,6 +1,6 @@
 import {Quaternion, Vector3} from 'three';
 import {palmIndices} from './hand-position.js';
-import {openness} from './hand-pose.js';
+import {openness, pinchGap} from './hand-pose.js';
 import {palmOrientation} from './hand-orientation.js';
 import {palmCenter, rayAtLandmark} from './stereo-geometry.js';
 import {StereoHandEstimator} from './stereo-hand-estimator.js';
@@ -10,10 +10,21 @@ const DEPTH_BRIDGE_MS = 240;
 const POSITION_RATE = 1.7;
 const MAX_LEAD_MS = 10;
 const FIST_OPENNESS = .15;
+const CAMERA_AXIS = Object.freeze(new Vector3(-1, 0, 0));
+// Hand gestures that close and open the gripper: the score to read, at or below which it closes, at or above
+// which it opens again, and a score clear enough to open on a single frame.
+const GRIP_GESTURES = {
+ fist: {score: openness, close: FIST_OPENNESS, open: .70, clear: .92},
+ pinch: {score: pinchGap, close: .45, open: .72, clear: 1.},
+};
 
 // Hand local +Y points along the fingers and +Z points out of the palm.
 // In the sim, fingers point forward (+X) and the palm faces down (-Z).
 export const palmDownRotation = Object.freeze(new Quaternion(Math.SQRT1_2, Math.SQRT1_2, 0, 0));
+// Calibration pose: hand upright with the palm square to the camera, which the
+// tracker sees far better than a flat hand viewed edge-on. In the sim that is
+// fingers up (+Z) with the palm facing forward (+X), toward a phone in front of the operator.
+export const palmToCameraRotation = Object.freeze(new Quaternion(.5, .5, .5, .5));
 
 const finiteVector = (values, size) => values?.length === size && values.every(Number.isFinite);
 
@@ -120,6 +131,31 @@ export class StereoHandControl {
   this.renderPosition = center.clone();
   this.renderRotation = new Quaternion();
   this.gain = gain;
+  // Extra gain per workspace axis (forward, left, up) and the camera-to-workspace rotation, both from the
+  // motion calibration (motion-calibration.js). The rotation survives a tracking reset.
+  this.axisGain = new Vector3(1, 1, 1);
+  this.axisGainBack = new Vector3(1, 1, 1);  // for motion toward -x, -y, -z
+  // The hand's rest point in the camera frame. When set, the mapping is absolute: the hand at rest is the
+  // arm at `center` (its start pose) and each calibrated extreme is the arm's extreme.
+  this.restPoint = null;
+  this.originOffset = new Vector3();  // where the rest point lands, relative to `center`
+  // Filtering (all off or neutral by default; the pages turn them on):
+  this.smoothing = 1;      // multiplies the time constants of the position and rotation filters
+  this.rotationSmoothing = null;  // if set, used for the rotation filter instead of `smoothing`
+  this.maxSpeed = null;    // m/s cap on how fast the output position may move ...
+  this.easeSpeed = null;   // ... and for half a second after tracking returns from a gap
+  this.maxTurn = null;     // rad/s, same for the output rotation
+  this.easeTurn = null;
+  this.lastTrackedAt = -Infinity;
+  this.reacquiredAt = -Infinity;
+  // The hand tracker reports the hand's orientation relative to the line of sight to it, not to the
+  // camera's axis. true: turn it by the angle between the two, so a hand that moves toward the edge of the
+  // picture without turning is not seen as turning.
+  this.rayCompensation = false;
+  this.calibration = null;
+  // Keep moving across the picture on the last measured depth for this long after stereo depth is lost
+  // (null: the estimator's short default).
+  this.depthHoldMs = null;
   this.gripOpen = true;
   this.enabled = false;
   this.started = false;
@@ -129,7 +165,14 @@ export class StereoHandControl {
   this.springError = new Vector3();
   this.springStep = new Vector3();
   this.leadVector = new Vector3();
+  this.scaleVector = new Vector3();
+  this.beforePosition = new Vector3();
+  this.beforeRotation = new Quaternion();
   this.cameraToWorkspace = new Quaternion();
+  // The hand pose the operator holds for recenter().
+  this.reference = palmToCameraRotation;
+  // 'fist' (close the whole hand) or 'pinch' (thumb tip to index fingertip).
+  this.gripGesture = 'fist';
   this.resetTracking();
  }
 
@@ -138,7 +181,8 @@ export class StereoHandControl {
   this.side = null;
   this.lastTime = -Infinity;
   this.renderVelocity.set(0, 0, 0);
-  this.cameraToWorkspace.identity();
+  if (this.calibration) this.cameraToWorkspace.copy(this.calibration);
+  else this.cameraToWorkspace.identity();
   this.position = new PoseChannel((a, b) => a.distanceTo(b), dt => .025 + POSITION_RATE * dt,
    (a, b) => a.clone().sub(b));
   this.rotation = new PoseChannel((a, b) => a.angleTo(b), dt => .115 + 3 * dt);
@@ -171,19 +215,34 @@ export class StereoHandControl {
   }
   this.side = label.categoryName;
   let orientation = palmOrientation(world, this.side, {averageKnuckles: true});
+  if (orientation && this.rayCompensation && camera?.focalPx > 0) {
+   // Pose frame: x toward the camera, y to the picture's right, z up. The camera's axis is -x.
+   const [x, y, z] = rayAtLandmark({...camera, width, height}, palmCenter(image));
+   if (z > 0) {
+    orientation = orientation.clone().premultiply(
+     new Quaternion().setFromUnitVectors(CAMERA_AXIS, new Vector3(-z, x, -y).normalize()));
+   }
+  }
   const openScore = openness(world);
   const hasPatches = Object.hasOwn(frame, 'patches') && camera?.focalPx > 0 &&
    camera.width > 0 && camera.height > 0 && ['xAxis', 'yAxis', 'zAxis'].every(key => finiteVector(camera[key], 3));
   if (hasPatches && (!this.fusion || camera.revision !== this.cameraRevision)) {
    this.fusion = new StereoHandEstimator();
+   if (this.depthHoldMs) this.fusion.holdMs = Math.max(this.fusion.holdMs, this.depthHoldMs);
    this.cameraRevision = camera.revision;
   }
   const fused = hasPatches && this.fusion.update(frame, image, world, this.side, orientation, openScore,
    time, this.rotation.latest?.value);
   if (fused) orientation = fused.wrist;
   if (orientation) this.rotation.push(orientation, time);
-  const wantsToggle = openScore !== null && (this.gripOpen ? openScore <= FIST_OPENNESS : openScore >= .70);
-  const clearRelease = !this.gripOpen && label.score >= .90 && openScore >= .92;
+  const gesture = GRIP_GESTURES[this.gripGesture];
+  // A pinch is only read while the thumb tip and index fingertip are inside the picture and the tracker is
+  // sure of the hand. Otherwise the tracker is guessing where they are, and the gripper keeps its last state.
+  const tipsSeen = [4, 8].every(i => image[i] && [image[i].x, image[i].y].every(v => v >= .02 && v <= .98));
+  const gripScore = this.gripGesture === 'fist' ? openScore
+   : tipsSeen && label.score >= .8 ? gesture.score(world) : null;
+  const wantsToggle = gripScore !== null && (this.gripOpen ? gripScore <= gesture.close : gripScore >= gesture.open);
+  const clearRelease = !this.gripOpen && label.score >= .90 && gripScore >= gesture.clear;
   if (!wantsToggle) {
    this.gripCandidateAt = null;
   } else if (clearRelease || (this.gripCandidateAt === previousTime && time - previousTime <= 120)) {
@@ -217,15 +276,42 @@ export class StereoHandControl {
   return Boolean(this.positionAt(now) && this.rotation.recent(now));
  }
 
+ // The gain for each axis of a workspace displacement: one value going forward / left / up, another going back.
+ axisScale(displacement) {
+  return this.scaleVector.set(
+   displacement.x < 0 ? this.axisGainBack.x : this.axisGain.x,
+   displacement.y < 0 ? this.axisGainBack.y : this.axisGain.y,
+   displacement.z < 0 ? this.axisGainBack.z : this.axisGain.z);
+ }
+
  enable(now) {
   if (!this.ready(now)) return false;
-  this.anchor = this.position.latest.value.clone();
-  this.origin = this.renderPosition.clone();
+  if (this.restPoint) {
+   // Absolute: the calibrated rest point is the arm's start pose.
+   this.anchor = this.restPoint.clone();
+   this.origin = this.center.clone().add(this.originOffset);
+  } else {
+   this.anchor = this.position.latest.value.clone();
+   this.origin = this.renderPosition.clone();
+  }
   this.renderVelocity.set(0, 0, 0);
   this.position.coherent = false;
   if (!this.started) this.renderRotation.copy(this.rotation.latest.value).premultiply(this.cameraToWorkspace);
   this.enabled = this.started = true;
   return true;
+ }
+
+ // Use a camera-to-workspace rotation and per-axis gains measured by the motion calibration.
+ calibrate(rotation, axisGain, axisGainBack = axisGain, rest = null, originOffset = null) {
+  this.calibration = rotation.clone();
+  this.cameraToWorkspace.copy(rotation);
+  this.axisGain.copy(axisGain);
+  this.axisGainBack.copy(axisGainBack);
+  this.restPoint = rest?.clone() ?? null;
+  this.originOffset.copy(originOffset ?? this.originOffset.set(0, 0, 0));
+  this.enabled = false;
+  this.anchor = null;
+  this.position.coherent = this.rotation.coherent = false;
  }
 
  canRecenter(now) {
@@ -237,18 +323,18 @@ export class StereoHandControl {
   if (!this.canRecenter(now)) return false;
   this.anchor = this.position.latest.value.clone();
   // The captured hand pose defines both the workspace origin and axes.
-  this.cameraToWorkspace.copy(this.rotation.latest.value).invert().premultiply(palmDownRotation).normalize();
+  this.cameraToWorkspace.copy(this.rotation.latest.value).invert().premultiply(this.reference).normalize();
   this.origin = this.center.clone();
   this.renderPosition.copy(this.center);
   this.renderVelocity.set(0, 0, 0);
-  this.renderRotation.copy(palmDownRotation);
+  this.renderRotation.copy(this.reference);
   this.position.coherent = this.rotation.coherent = false;
   return true;
  }
 
  target(output = new Vector3()) {
   return output.copy(this.position.latest.value).sub(this.anchor)
-   .applyQuaternion(this.cameraToWorkspace).multiplyScalar(this.gain).add(this.origin);
+   .applyQuaternion(this.cameraToWorkspace).multiply(this.axisScale(output)).multiplyScalar(this.gain).add(this.origin);
  }
 
  setGain(gain, now) {
@@ -262,17 +348,23 @@ export class StereoHandControl {
 
  render(now, dt) {
   if (!this.enabled) return;
-  if (this.positionAt(now)) {
+  const tracked = Boolean(this.positionAt(now));
+  if (tracked && now - this.lastTrackedAt > 150) this.reacquiredAt = now;
+  if (tracked) this.lastTrackedAt = now;
+  const easing = now - this.reacquiredAt < 500;
+  this.beforePosition.copy(this.renderPosition);
+  this.beforeRotation.copy(this.renderRotation);
+  if (tracked) {
    const target = this.target(this.targetPosition)
     .add(this.position.lead(now, .14, .008 / this.gain, this.leadVector)
-     .applyQuaternion(this.cameraToWorkspace).multiplyScalar(this.gain));
+     .applyQuaternion(this.cameraToWorkspace).multiply(this.axisGain).multiplyScalar(this.gain));
    const error = this.springError.subVectors(this.renderPosition, target);
    // Critically damped position spring. Small movements get more filtering,
    // while a deliberate reach moves the hand promptly without a snap.
    const moving = this.position.coherent && this.position.recent(now, 60) &&
     this.position.velocity.lengthSq() > .065 ** 2;
    const change = Math.min(1, Math.max(moving ? .75 : 0, (error.length() - .008) / .028));
-   const tau = this.position.latest.source === 'bridge' ? .038 : .029 - .019 * change;
+   const tau = this.smoothing * (this.position.latest.source === 'bridge' ? .038 : .029 - .019 * change);
    const decay = Math.exp(-dt / tau);
    const step = this.springStep.copy(this.renderVelocity).addScaledVector(error, 1 / tau).multiplyScalar(dt);
    this.renderPosition.copy(target).add(error.add(step).multiplyScalar(decay));
@@ -283,8 +375,24 @@ export class StereoHandControl {
   if (this.rotation.recent(now)) {
    const target = this.targetRotation.copy(this.rotation.latest.value).premultiply(this.cameraToWorkspace);
    const angle = target.angleTo(this.renderRotation);
-   const tau = .034 - .014 * Math.min(1, angle / .24);
+   const tau = (this.rotationSmoothing ?? this.smoothing) * (.034 - .014 * Math.min(1, angle / .24));
    this.renderRotation.slerp(target, -Math.expm1(-dt / tau));
+  }
+  // Speed caps: a jump in the tracked pose (most often when the hand is found again after a gap) becomes a
+  // quick glide instead.
+  const speed = easing ? this.easeSpeed ?? this.maxSpeed : this.maxSpeed;
+  if (speed) {
+   const moved = this.springStep.subVectors(this.renderPosition, this.beforePosition);
+   const length = moved.length(), limit = speed * dt;
+   if (length > limit) {
+    this.renderPosition.copy(this.beforePosition).addScaledVector(moved, limit / length);
+    this.renderVelocity.multiplyScalar(limit / length);
+   }
+  }
+  const turn = easing ? this.easeTurn ?? this.maxTurn : this.maxTurn;
+  if (turn && this.beforeRotation.angleTo(this.renderRotation) > turn * dt) {
+   this.targetRotation.copy(this.renderRotation);
+   this.renderRotation.copy(this.beforeRotation).rotateTowards(this.targetRotation, turn * dt);
   }
  }
 }

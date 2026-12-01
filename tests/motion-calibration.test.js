@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Vector3} from 'three';
+import {CALIBRATION_STEPS, MotionCalibration} from '../web/motion-calibration.js';
+
+// A phone standing to the operator's side: "forward" runs along the camera's y, "up" along its z.
+const axes = {x: new Vector3(0, 1, 0), y: new Vector3(-1, 0, 0), z: new Vector3(0, 0, 1)};
+const rest = new Vector3(-.5, .1, .05);
+const reaches = {rest: [0, 0, 0], forward: [.30, 0, .02], up: [.10, 0, .22], down: [.10, 0, -.12],
+ left: [.12, .20, 0], right: [.12, -.18, 0]};
+const point = key => rest.clone().addScaledVector(axes.x, reaches[key][0])
+ .addScaledVector(axes.y, reaches[key][1]).addScaledVector(axes.z, reaches[key][2]);
+
+// order: which point the operator goes to at each of the six prompts.
+function run(order = CALIBRATION_STEPS.map(step => step.key)) {
+ const calibration = new MotionCalibration();
+ let time = 0;
+ const captured = [];
+ for (const [index, key] of order.entries()) {
+  // Travel to the next point (moving samples must not be captured), then hold there.
+  const from = calibration.last ?? point(key), to = point(key);
+  for (let i = 1; i <= 10; i++) calibration.push(from.clone().lerp(to, i / 10), time += 33);
+  for (let i = 0; i < 60 && calibration.index === index; i++) {
+   const jitter = new Vector3(.003 * Math.sin(i), .003 * Math.cos(2 * i), 0);
+   const got = calibration.push(to.clone().add(jitter), time += 33);
+   if (got) captured.push(got);
+  }
+ }
+ return {calibration, captured};
+}
+
+test('reaching forward, up, down, left and right gives the workspace axes and the operator’s reach', () => {
+ const {calibration, captured} = run();
+ assert.deepEqual(captured, ['rest', 'forward', 'up', 'down', 'left', 'right']);
+ assert.ok(calibration.done);
+ const result = calibration.result({forward: .57, up: .30, down: .09, left: .38, right: .38});
+ assert.equal(result.error, undefined);
+ for (const [camera, workspace] of [[axes.x, [1, 0, 0]], [axes.y, [0, 1, 0]], [axes.z, [0, 0, 1]]]) {
+  // The forward reach rises 2 cm over 30, so the recovered axes are tipped by about 4 degrees.
+  assert.ok(camera.clone().applyQuaternion(result.rotation).distanceTo(new Vector3(...workspace)) < .08);
+ }
+ assert.ok(Math.abs(result.hand.forward - .30) < .01 && Math.abs(result.hand.left + result.hand.right - .38) < .01);
+ // One gain per axis, with an offset so that both of the operator's extremes land on the arm's extremes.
+ const near = (value, expected) => assert.ok(Math.abs(value - expected) < .1, `${value} vs ${expected}`);
+ near(result.axisGain.x, .57 / .30);
+ near(result.axisGain.y, .76 / .38);
+ near(result.axisGain.z, .39 / .34);
+ const lands = (handOffset, axis) => result.originOffset[axis] + result.axisGain[axis] * handOffset;
+ assert.ok(Math.abs(lands(.20, 'y') - .38) < .02 && Math.abs(lands(-.18, 'y') + .38) < .02);  // left, right
+ assert.ok(Math.abs(lands(.22, 'z') - .30) < .02 && Math.abs(lands(-.12, 'z') + .09) < .02);  // up, down
+ assert.ok(result.rest.distanceTo(rest) < .005);
+});
+
+test('a hand that has not moved away from rest is not taken as a reach, and swapped sides are refused', () => {
+ const still = new MotionCalibration();
+ let time = 0;
+ for (let i = 0; i < 80; i++) still.push(rest, time += 33);
+ assert.equal(still.step.key, 'forward');  // rest captured, then it waits for a real reach
+ const {calibration} = run(['rest', 'forward', 'up', 'down', 'right', 'left']);  // left and right swapped
+ assert.match(calibration.result({forward: .5, up: .3, down: .1, left: .3, right: .3}).error, /swapped/);
+});
+
+test('with a calibrated rest point the mapping is absolute: rest is the arm’s start, extremes are its extremes', async () => {
+ const {StereoHandControl} = await import('../web/stereo-hand-control.js');
+ const {Quaternion} = await import('three');
+ const start = new Vector3(-.24, 0, .9);
+ const control = new StereoHandControl(start);
+ // Camera frame = workspace frame here; hand rest at (-.5, 0, 0); forward 2x, left 3x, right 1x, up 1.5x, down .5x.
+ control.calibrate(new Quaternion(), new Vector3(2, 3, 1.5), new Vector3(2, 1, .5), new Vector3(-.5, 0, 0));
+ const at = (x, y, z) => {
+  control.position.latest = {value: new Vector3(-.5 + x, y, z), time: 0, source: 'stereo'};
+  control.anchor = control.restPoint.clone();
+  control.origin = control.center.clone();
+  return control.target();
+ };
+ assert.ok(at(0, 0, 0).distanceTo(start) < 1e-9);
+ assert.ok(at(.3, 0, 0).distanceTo(new Vector3(-.24 + .6, 0, .9)) < 1e-9);
+ assert.ok(at(0, .1, .1).distanceTo(new Vector3(-.24, .3, 1.05)) < 1e-9);
+ assert.ok(at(0, -.1, -.1).distanceTo(new Vector3(-.24, -.1, .85)) < 1e-9);
+});

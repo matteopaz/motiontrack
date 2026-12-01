@@ -15,3 +15,5 @@ xcuserdata/
 .venv-panda/
 MUJOCO_LOG.TXT
 data/
+.venv-rs151/
+.venv-bc/

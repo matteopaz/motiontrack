@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Quaternion, Vector3} from 'three';
-import {palmDownRotation, StereoHandControl} from '../web/stereo-hand-control.js';
+import {palmDownRotation, palmToCameraRotation, StereoHandControl} from '../web/stereo-hand-control.js';
 import {palmOrientation} from '../web/hand-orientation.js';
 
 const width = 480, height = 270;
@@ -83,6 +83,7 @@ test('grip requires two recent observations and holds through an ambiguous or mi
 test('recenter corrects height, reach and wrist rotation for a camera pitched up 30 degrees', () => {
  const home = new Vector3(0, 0, .48);
  const control = new StereoHandControl(home, 2);
+ control.reference = palmDownRotation;
  const pitch = Math.PI / 6;
  const sin = Math.sin(pitch), cos = Math.cos(pitch);
  const wristTurn = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), .2);
@@ -293,4 +294,98 @@ test('a rigid stereo palm vetoes false monocular pitch and still follows a real 
   control.render(255 + i * 17, .017);
  }
  assert.ok(Math.abs(control.renderRotation.angleTo(initial) - .38) < .04);
+});
+
+test('recenter with the palm square to the camera maps an upright hand, and a flat hand points down', () => {
+ const home = new Vector3(0, 0, .48);
+ const control = new StereoHandControl(home, 1);
+ assert.equal(control.reference, palmToCameraRotation);
+ const upright = frame();
+ control.ingest(upright, 10);
+ const measured = control.rotation.latest.value.clone();
+ assert.equal(control.recenter(10), true);
+ // Fingers up, palm forward.
+ assert.ok(new Vector3(0, 1, 0).applyQuaternion(control.renderRotation).distanceTo(new Vector3(0, 0, 1)) < 1e-7);
+ assert.ok(new Vector3(0, 0, 1).applyQuaternion(control.renderRotation).distanceTo(new Vector3(1, 0, 0)) < 1e-7);
+ assert.equal(control.enable(10), true);
+
+ // Moving the hand along its own fingers raises the target; along its palm normal moves it forward.
+ const fingers = new Vector3(0, 1, 0).applyQuaternion(measured);
+ const palm = new Vector3(0, 0, 1).applyQuaternion(measured);
+ let clock = 43;
+ const moved = (direction, expected) => {
+  const start = new Vector3().fromArray(frame().position);
+  for (const end = clock + 660; clock <= end; clock += 33) {
+   const time = clock;
+   const input = frame();
+   input.position = start.clone().addScaledVector(direction, .02).toArray();
+   control.ingest(input, time);
+  }
+  assert.ok(control.target().distanceTo(home.clone().add(expected)) < 1e-4, control.target().toArray().join(', '));
+ };
+ moved(fingers, new Vector3(0, 0, .02));
+
+ // Tipping the hand forward a quarter turn about its knuckle line lays it flat: the gripper's reset pose.
+ const tip = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0).applyQuaternion(measured), Math.PI / 2);
+ const flat = control.cameraToWorkspace.clone().multiply(tip).multiply(measured);
+ assert.ok(flat.angleTo(palmDownRotation) < 1e-6, String(flat.angleTo(palmDownRotation)));
+ moved(palm, new Vector3(.02, 0, 0));
+});
+
+test('with the pinch gesture, thumb to index finger closes the gripper and a fist does not', () => {
+ const control = new StereoHandControl(new Vector3());
+ control.gripGesture = 'pinch';
+ // Palm width in these frames is 7.8 cm (index knuckle to little-finger knuckle). The index fingertip is
+ // landmark 8; the thumb tip (landmark 4) is placed the given distance from it.
+ const pinched = gap => {
+  const input = frame();
+  const world = input.trackingResult.world[0];
+  world[4] = {x: world[8].x + gap, y: world[8].y, z: 0};
+  return input;
+ };
+ let time = 0;
+ const feed = input => control.ingest(input, time += 33);
+ feed(pinched(.08));
+ feed(frame(.55, {closed: true}));
+ feed(frame(.55, {closed: true}));
+ assert.equal(control.gripOpen, true);   // a fist with the thumb away from the index finger changes nothing
+ feed(pinched(.045));
+ feed(pinched(.045));
+ assert.equal(control.gripOpen, true);   // 4.5 cm apart is not a pinch
+ feed(pinched(.012));
+ assert.equal(control.gripOpen, true);   // one frame is not enough
+ feed(pinched(.012));
+ assert.equal(control.gripOpen, false);
+ feed(pinched(.045));
+ feed(pinched(.045));
+ assert.equal(control.gripOpen, false);  // stays closed until the fingers are clearly apart
+ feed(pinched(.07));
+ feed(pinched(.07));
+ assert.equal(control.gripOpen, true);
+});
+
+test('the pinch state is kept while the fingertips are out of the picture or the hand is uncertain', () => {
+ const control = new StereoHandControl(new Vector3());
+ control.gripGesture = 'pinch';
+ const pinched = (gap, {offscreen = false, score = .99} = {}) => {
+  const input = frame(.55, {score});
+  const world = input.trackingResult.world[0];
+  world[4] = {x: world[8].x + gap, y: world[8].y, z: 0};
+  if (offscreen) input.trackingResult.landmarks[0][8] = {x: .5, y: 1.01};
+  return input;
+ };
+ let time = 0;
+ const feed = input => control.ingest(input, time += 33);
+ feed(pinched(.012));
+ feed(pinched(.012));
+ assert.equal(control.gripOpen, false);
+ for (let i = 0; i < 4; i++) feed(pinched(.07, {offscreen: true}));  // "open" guessed with the fingertip cut off
+ assert.equal(control.gripOpen, false);
+ for (let i = 0; i < 4; i++) feed(pinched(.07, {score: .7}));        // "open" from an uncertain hand
+ assert.equal(control.gripOpen, false);
+ for (let i = 0; i < 3; i++) control.ingest({}, time += 33);         // hand not found at all
+ assert.equal(control.gripOpen, false);
+ feed(pinched(.07));
+ feed(pinched(.07));
+ assert.equal(control.gripOpen, true);                               // seen clearly again
 });

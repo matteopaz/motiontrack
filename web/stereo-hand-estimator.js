@@ -108,11 +108,13 @@ export class StereoHandEstimator {
  previousMono = null;
  pending = null;
  source = 'bridge';
+ // How long the last measured depth is kept (the hand still moves across the picture) after stereo is lost.
+ holdMs = HOLD_MS;
  wristCorrection = new Quaternion();
  lastWristStereoAt = -Infinity;
 
  available(now, source = this.source) {
-  return now - this.lastStereoAt <= (source === 'mono' ? MONO_MS : HOLD_MS);
+  return now - this.lastStereoAt <= (source === 'mono' ? MONO_MS : this.holdMs);
  }
 
  update({camera, patches}, image, world, side, wrist, openness, time, previousWrist) {

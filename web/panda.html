@@ -54,7 +54,7 @@
    <p id="handHint">Start it with “npm run panda”.</p>
    <div class="actions" id="phoneActions">
     <button id="enable" class="primary" disabled>Enable control</button>
-    <button id="recenter" title="Align the camera using your hand held palm-down, with fingers forward." disabled>Recenter</button>
+    <button id="calibrate" title="Teach the page your directions and reach: hold at rest, then reach forward, up, down, left and right." disabled>Calibrate</button>
    </div>
    <label id="gainControl" class="gain">Spatial gain
     <input id="gain" type="range" min="0.1" max="4" step="0.1" value="2">
@@ -74,10 +74,13 @@
      <span id="depth">Depth —</span><span id="fps">— fps</span>
      <span id="lag" title="Distance between the commanded target and the gripper.">Lag —</span>
     </p>
+    <p class="preview-stats">
+     <span id="handTurn" title="What the page reads from your hand and sends to the arm: turn about the vertical (positive is counter-clockwise seen from above) and lean from palm-down.">Hand turn — · lean —</span>
+    </p>
    </div>
   </aside>
   <footer class="stage-footer">
-   <p id="controlsHint">Move to a block, make a fist to close the gripper, and open to release.</p>
+   <p id="controlsHint">Pinch thumb and index finger together to close the gripper, and spread them to release.</p>
    <div class="actions">
     <button id="resetView" title="Restore operator view">Reset view</button>
     <button id="resetScene">Reset scene</button>
