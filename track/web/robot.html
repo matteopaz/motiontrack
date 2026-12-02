@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Hand-driven arm</title>
+ <link rel="icon" href="data:,">
+ <link rel="stylesheet" href="/style.css">
+ <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
+</head>
+<body>
+ <main id="scene" aria-label="The robot arm that follows your hand">
+  <aside class="panel left">
+   <canvas id="preview" width="480" height="640" aria-label="What the phone sees, with the tracked joints"></canvas>
+   <p id="status" role="status">Connecting to the phone…</p>
+   <p id="hint"></p>
+   <p class="small" id="numbers"></p>
+   <div class="row">
+    <label>Hand
+     <select id="side">
+      <option value="">Auto</option>
+      <option>Right</option>
+      <option>Left</option>
+     </select>
+    </label>
+    <button id="relearn" title="Forget the measured size of your hand and measure it again.">Relearn hand</button>
+    <button id="forward" title="Point your flat hand straight ahead, then press: that direction becomes forward. Key: F">Set forward</button>
+   </div>
+  </aside>
+  <aside class="panel right">
+   <p id="task-status" role="status">—</p>
+   <p id="control" role="status">Connecting to the arm…</p>
+   <div class="row">
+    <button id="engage" class="primary" title="Start or pause following your hand. Key: E">Start</button>
+    <button id="grip" title="Close or open the gripper by key, whatever the fingers do. Key: Space">Close gripper</button>
+    <button id="reset" title="Put the arm and the objects back for a new try. Key: R">Reset</button>
+   </div>
+   <table class="readout">
+    <tr><th></th><th>Roll</th><th>Pitch</th><th>Yaw</th></tr>
+    <tr><th>Hand</th><td id="hand-roll">—</td><td id="hand-pitch">—</td><td id="hand-yaw">—</td></tr>
+    <tr><th>Gripper</th><td id="grip-roll">—</td><td id="grip-pitch">—</td><td id="grip-yaw">—</td></tr>
+   </table>
+   <p class="small" id="gripper">—</p>
+   <p class="small" id="arm">—</p>
+   <div class="row">
+    <label title="How far the gripper moves for a given movement of your hand.">Reach
+     <input id="gain" type="range" min="1" max="3.5" step="0.1" value="2">
+    </label>
+    <span id="gain-value">2.0×</span>
+   </div>
+   <div class="row">
+    <label title="How much the gripper leans when your hand tilts. At 0 it stays pointing straight down and only spins.">Lean
+     <input id="lean" type="range" min="0" max="1" step="0.1" value="1">
+    </label>
+    <span id="lean-value">1.0×</span>
+    <label title="Pinching thumb and index finger closes the gripper."><input id="pinch" type="checkbox" checked> Pinch closes</label>
+   </div>
+   <div class="row">
+    <button id="range" title="Sweep your hand through the space you want to use; that much hand travel then covers the arm's whole reach. Key: C">Calibrate range</button>
+    <button id="clear-range" hidden title="Go back to a plain gain from wherever you start.">Clear range</button>
+   </div>
+   <p class="small" id="range-note"></p>
+   <div class="row">
+    <label>Task <select id="task" disabled></select></label>
+    <button id="save" disabled title="Keep this try as a demonstration.">Save run</button>
+    <button id="view" title="Put the camera back where it started.">Reset view</button>
+   </div>
+   <p class="small legend">When you press E, your hand as it is stands for the gripper as it is, and the gripper
+    then moves and turns as your hand does: rolling your forearm spins it, bending your wrist pitches it. Pinch
+    thumb and index finger to grab. <b>E</b> start or pause · <b>Space</b> close or open · <b>R</b> reset · <b>C</b> calibrate range · <b>F</b> set forward</p>
+  </aside>
+  <section id="prompt" hidden>
+   <p id="promptStep"></p>
+   <p id="promptText"></p>
+   <p id="promptClock"></p>
+  </section>
+ </main>
+ <script type="module" src="/robot.js"></script>
+</body>
+</html>

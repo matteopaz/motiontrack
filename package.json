@@ -11,7 +11,16 @@
     "stereo": ".venv/bin/uvicorn stereo_server:app --host 127.0.0.1 --port 8765",
     "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js",
     "panda": ".venv-panda/bin/uvicorn panda_server:app --host 127.0.0.1 --port 8001",
-    "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py"
+    "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py",
+    "track": "STEREO_TOKEN=$(cat .runtime/stereo-token) .venv/bin/uvicorn bridge:app --app-dir track --host 127.0.0.1 --port 8010 --ws-per-message-deflate false",
+    "test:track": "node --test track/tests/*.test.js",
+    "track:sim": ".venv-panda/bin/uvicorn sim:app --app-dir track --host 127.0.0.1 --port 8012",
+    "test:arm": ".venv-panda/bin/python -m pytest -q track/tests/test_arm.py",
+    "bc:prepare": ".venv-bc/bin/python bc/prepare.py",
+    "bc:replay": ".venv-bc/bin/python bc/replay.py",
+    "bc:train": ".venv-bc/bin/python bc/train.py",
+    "bc:rollout": ".venv-bc/bin/python bc/rollout.py",
+    "test:bc": ".venv-bc/bin/python -m pytest -q bc/tests -p no:cacheprovider"
   },
   "keywords": [],
   "author": "",

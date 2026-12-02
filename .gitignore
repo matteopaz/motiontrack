@@ -17,3 +17,6 @@ MUJOCO_LOG.TXT
 data/
 .venv-rs151/
 .venv-bc/
+
+# behaviour-cloning training sets, checkpoints and rollout results
+bc/out/

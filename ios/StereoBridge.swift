@@ -1,6 +1,8 @@
 import AVFoundation
 import CoreImage
+import CoreMotion
 import ImageIO
+import Network
 import SwiftUI
 import UIKit
 import simd
@@ -101,6 +103,7 @@ private struct FrameMetadata: Encodable {
     let left: CameraIntrinsics
     let right: CameraIntrinsics
     let translationMeters: [Float]
+    let rightRotation: [Float]
     let timestampMs: Double
     let captureToCallbackMs: Double?
     let captureToUploadMs: Double?
@@ -116,6 +119,31 @@ private struct StereoCapture {
     let rightOutput: AVCaptureVideoDataOutput
     let rightName: String
     let translation: SIMD3<Float>
+    let rightRotation: [Float]
+}
+
+/// The front depth camera: one colour stream and a distance for every pixel of it.
+private struct DepthCapture {
+    let session: AVCaptureSession
+    let synchronizer: AVCaptureDataOutputSynchronizer
+    let videoOutput: AVCaptureVideoDataOutput
+    let depthOutput: AVCaptureDepthDataOutput
+}
+
+private struct DepthMetadata: Encodable {
+    let mode = "depth"
+    let model: String
+    let hardwareIdentifier: String
+    let color: CameraIntrinsics
+    let depthWidth: Int
+    let depthHeight: Int
+    /// The depth picture's own calibration, for checking it against the colour picture's:
+    /// fx, fy, cx, cy and the picture size they refer to.
+    let depthCalibration: [Float]?
+    /// Direction of gravity in the phone's own axes (x right, y to the top edge, z out of the screen).
+    let gravity: [Double]?
+    let timestampMs: Double
+    let captureToUploadMs: Double?
 }
 
 private struct CaptureError: LocalizedError {
@@ -173,6 +201,54 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
 
     // The capture queue owns the session and all upload state.
     private var capture: StereoCapture?
+    private var usbListener: NWListener?
+    private var usb: NWConnection?
+    private var usbSending = false
+    // The computer picks the camera over USB: byte 2 selects the front depth camera, byte 3 the rear pair.
+    // Every new connection starts on the rear pair.
+    private var depthCapture: DepthCapture?
+    private var depthMode = false
+    private let motion = CMMotionManager()
+
+    private func listenForUSB(token: String) {
+        guard !token.isEmpty else { return }
+        let options = NWParameters.tcp
+        options.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 8766)
+        guard let listener = try? NWListener(using: options) else { return }
+        usbListener = listener
+        let credential = Data((token + "\n").utf8)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: credential.count, maximumLength: credential.count) {
+                data, _, _, _ in
+                guard self.usbListener === listener, data == credential else { connection.cancel(); return }
+                self.usb?.cancel()
+                self.usb = connection
+                self.usbSending = false
+                self.report("Streaming over USB")
+                self.setDepthMode(false)
+                self.readUSBControl(connection)
+            }
+        }
+        listener.start(queue: queue)
+    }
+
+    private func readUSBControl(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, done, error in
+            guard let self, self.usb === connection else { return }
+            guard !done, error == nil, let command = data?.first, (1...3).contains(command) else {
+                self.usb = nil
+                self.usbSending = false
+                self.sentFirstFrame = false
+                connection.cancel()
+                return
+            }
+            if command == 1 { self.focusThenLock() } else { self.setDepthMode(command == 2) }
+            self.readUSBControl(connection)
+        }
+    }
+
     private var destination: URL?
     private var uploadToken = ""
     private var refocusCount: String?
@@ -237,6 +313,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             self.capture = capture
             destination = endpoint
             uploadToken = token
+            listenForUSB(token: token)
             lastTimestamp = -Double.infinity
             sentFirstFrame = false
             lastNetworkError = nil
@@ -303,6 +380,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
 
     private func close() {
         streamID = nil
+        usbListener?.cancel()
+        usbListener = nil
+        usb?.cancel()
+        usb = nil
+        usbSending = false
         uploads.values.forEach { $0.cancel() }
         uploads.removeAll()
         notifications.forEach { NotificationCenter.default.removeObserver($0) }
@@ -310,6 +392,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         capture?.synchronizer.setDelegate(nil, queue: nil)
         capture?.session.stopRunning()
         capture = nil
+        depthCapture?.synchronizer.setDelegate(nil, queue: nil)
+        depthCapture?.session.stopRunning()
+        depthCapture = nil
+        depthMode = false
+        motion.stopDeviceMotionUpdates()
         destination = nil
         uploadToken = ""
         refocusCount = nil
@@ -330,6 +417,157 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         }
     }
 
+    /// Switch between the rear camera pair and the front depth camera. Only one of them can run at a time.
+    private func setDepthMode(_ on: Bool) {
+        guard on != depthMode, let capture else { return }
+        do {
+            if on {
+                capture.session.stopRunning()
+                let depth = try depthCapture ?? configureDepth()
+                depthCapture = depth
+                depth.synchronizer.setDelegate(self, queue: queue)
+                motion.deviceMotionUpdateInterval = 1.0 / 60
+                motion.startDeviceMotionUpdates()
+                depth.session.startRunning()
+                guard depth.session.isRunning else {
+                    throw CaptureError(message: "The front depth camera could not start.")
+                }
+            } else {
+                depthCapture?.session.stopRunning()
+                motion.stopDeviceMotionUpdates()
+                capture.session.startRunning()
+            }
+            depthMode = on
+            lastTimestamp = -Double.infinity
+            report(on ? "Streaming front depth over USB" : "Streaming over USB")
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    private func configureDepth() throws -> DepthCapture {
+        guard let device = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
+            throw CaptureError(message: "This phone has no front depth camera.")
+        }
+        // The depth sensor is 640 x 480, so the nearest colour format in the same 4:3 shape is the one to use.
+        let subtype = { (format: AVCaptureDevice.Format) in CMFormatDescriptionGetMediaSubType(format.formatDescription) }
+        let width = { (format: AVCaptureDevice.Format) in CMVideoFormatDescriptionGetDimensions(format.formatDescription).width }
+        let score = { (format: AVCaptureDevice.Format) -> Int32 in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return (size.width * 3 == size.height * 4 ? 0 : 100_000) + abs(size.width - 640)
+        }
+        let formats = device.formats.filter { format in
+            !format.supportedDepthDataFormats.isEmpty &&
+                format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+        }
+        guard let format = formats.min(by: { score($0) < score($1) }),
+              let depthFormat = format.supportedDepthDataFormats
+                .filter({ subtype($0) == kCVPixelFormatType_DepthFloat16 }).max(by: { width($0) < width($1) })
+                ?? format.supportedDepthDataFormats.max(by: { width($0) < width($1) }) else {
+            throw CaptureError(message: "The front camera offers no video format with depth.")
+        }
+        let session = AVCaptureSession()
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw CaptureError(message: "The front depth camera could not be opened.")
+        }
+        session.addInput(input)
+        let video = AVCaptureVideoDataOutput()
+        video.alwaysDiscardsLateVideoFrames = true
+        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let depth = AVCaptureDepthDataOutput()
+        // Raw readings: the built-in filter smooths over time, which lags a moving hand.
+        depth.isFilteringEnabled = false
+        depth.alwaysDiscardsLateDepthData = true
+        guard session.canAddOutput(video), session.canAddOutput(depth) else {
+            throw CaptureError(message: "The front camera could not deliver colour and depth together.")
+        }
+        session.addOutput(video)
+        session.addOutput(depth)
+        try device.lockForConfiguration()
+        device.activeFormat = format
+        device.activeDepthDataFormat = depthFormat
+        device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+        device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        device.unlockForConfiguration()
+        guard let videoConnection = video.connection(with: .video),
+              let depthConnection = depth.connection(with: .depthData) else {
+            throw CaptureError(message: "The front camera did not connect its colour and depth streams.")
+        }
+        // Both streams in the sensor's own orientation, not mirrored, so they match each other.
+        for connection in [videoConnection, depthConnection] {
+            if connection.isVideoRotationAngleSupported(0) { connection.videoRotationAngle = 0 }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+        }
+        // Without per-frame intrinsics the depth picture's calibration is used instead (see sendDepth).
+        if videoConnection.isCameraIntrinsicMatrixDeliverySupported {
+            videoConnection.isCameraIntrinsicMatrixDeliveryEnabled = true
+        }
+        return DepthCapture(session: session, synchronizer: AVCaptureDataOutputSynchronizer(dataOutputs: [video, depth]),
+                            videoOutput: video, depthOutput: depth)
+    }
+
+    /// One packet per colour frame: its picture, then the distance in metres of every pixel as 16-bit floats.
+    private func sendDepth(_ collection: AVCaptureSynchronizedDataCollection, from capture: DepthCapture) {
+        guard depthMode, let usb, !usbSending,
+              let video = collection.synchronizedData(for: capture.videoOutput) as? AVCaptureSynchronizedSampleBufferData,
+              let depth = collection.synchronizedData(for: capture.depthOutput) as? AVCaptureSynchronizedDepthData,
+              !video.sampleBufferWasDropped, !depth.depthDataWasDropped else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(video.sampleBuffer)
+        let calibration = depth.depthData.cameraCalibrationData
+        guard pts.seconds.isFinite, pts.seconds > lastTimestamp,
+              let color = encode(video.sampleBuffer, camera: "front", maxWidth: 640,
+                                 fallback: calibration.map { ($0.intrinsicMatrix, $0.intrinsicMatrixReferenceDimensions) })
+        else { return }
+        lastTimestamp = pts.seconds
+        let depthCalibration = calibration.map { [$0.intrinsicMatrix.columns.0.x, $0.intrinsicMatrix.columns.1.y,
+                                                  $0.intrinsicMatrix.columns.2.x, $0.intrinsicMatrix.columns.2.y,
+                                                  Float($0.intrinsicMatrixReferenceDimensions.width),
+                                                  Float($0.intrinsicMatrixReferenceDimensions.height)] }
+        let map = depth.depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat16).depthDataMap
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return }
+        let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
+        let rowBytes = CVPixelBufferGetBytesPerRow(map)
+        var pixels = Data(capacity: width * height * 2)
+        for row in 0..<height {
+            pixels.append(base.advanced(by: row * rowBytes).assumingMemoryBound(to: UInt8.self), count: width * 2)
+        }
+        let gravity = motion.deviceMotion.map { [$0.gravity.x, $0.gravity.y, $0.gravity.z] }
+        let metadata = DepthMetadata(model: model, hardwareIdentifier: hardwareIdentifier, color: color.intrinsics,
+                                     depthWidth: width, depthHeight: height, depthCalibration: depthCalibration,
+                                     gravity: gravity,
+                                     timestampMs: pts.seconds * 1_000,
+                                     captureToUploadMs: captureAge(at: pts, in: capture.session))
+        guard let json = try? JSONEncoder().encode(metadata) else { return }
+        var body = Data(capacity: 8 + json.count + color.jpeg.count + pixels.count)
+        appendChunk(json, to: &body)
+        appendChunk(color.jpeg, to: &body)
+        body.append(pixels)
+        sendOverUSB(body, on: usb)
+    }
+
+    private func sendOverUSB(_ body: Data, on usb: NWConnection) {
+        var packet = Data()
+        appendChunk(body, to: &packet)
+        usbSending = true
+        usb.send(content: packet, completion: .contentProcessed { [weak self] error in
+            guard let self, self.usb === usb else { return }
+            self.usbSending = false
+            if error != nil {
+                self.usb = nil
+                self.sentFirstFrame = false
+                usb.cancel()
+            }
+        })
+    }
+
     private func configureCapture() throws -> StereoCapture {
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
             throw CaptureError(message: "This phone does not support multicamera video capture.")
@@ -343,11 +581,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             }
             for rightType in [AVCaptureDevice.DeviceType.builtInUltraWideCamera, .builtInTelephotoCamera] {
                 guard let right = device.constituentDevices.first(where: { $0.deviceType == rightType }),
-                      let translation = cameraCenter(of: right, relativeTo: left) else { continue }
+                      let extrinsics = cameraExtrinsics(from: left, to: right) else { continue }
                 for frameRate: Int32 in [60, 30] {
                     do {
                         return try configureCapture(device: device, leftType: left.deviceType, rightType: rightType,
-                                                    translation: translation, frameRate: frameRate)
+                                                    extrinsics: extrinsics, frameRate: frameRate)
                     } catch {
                         lastError = CaptureError(message: error.localizedDescription)
                     }
@@ -358,7 +596,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
     }
 
     private func configureCapture(device: AVCaptureDevice, leftType: AVCaptureDevice.DeviceType,
-                                  rightType: AVCaptureDevice.DeviceType, translation: SIMD3<Float>,
+                                  rightType: AVCaptureDevice.DeviceType, extrinsics: (center: SIMD3<Float>, rotation: [Float]),
                                   frameRate: Int32) throws -> StereoCapture {
         let session = AVCaptureMultiCamSession()
         session.beginConfiguration()
@@ -402,7 +640,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [left, right])
         return StereoCapture(device: device, session: session, synchronizer: synchronizer, leftOutput: left, rightOutput: right,
                              rightName: rightType == .builtInUltraWideCamera ? "ultrawide" : "telephoto",
-                             translation: translation)
+                             translation: extrinsics.center, rightRotation: extrinsics.rotation)
     }
 
     private func formatScore(_ format: AVCaptureDevice.Format) -> Int {
@@ -441,7 +679,8 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         return output
     }
 
-    private func cameraCenter(of right: AVCaptureDevice, relativeTo left: AVCaptureDevice) -> SIMD3<Float>? {
+    private func cameraExtrinsics(from left: AVCaptureDevice, to right: AVCaptureDevice)
+        -> (center: SIMD3<Float>, rotation: [Float])? {
         guard let data = AVCaptureDevice.extrinsicMatrix(from: left, to: right),
               data.count == MemoryLayout<simd_float4x3>.size else { return nil }
         let transform = data.withUnsafeBytes { $0.loadUnaligned(as: simd_float4x3.self) }
@@ -450,12 +689,20 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let center = -(rotation.transpose * transform.columns.3) / 1_000
         guard center.x.isFinite, center.y.isFinite, center.z.isFinite,
               simd_length(SIMD2(center.x, center.y)) > 0.001 else { return nil }
-        return center
+        // Send the left-to-right rotation in row-major order.
+        let rows = (0..<3).flatMap { row in (0..<3).map { column in rotation[column][row] } }
+        guard rows.allSatisfy(\.isFinite) else { return nil }
+        return (center, rows)
     }
 
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
                                 didOutput collection: AVCaptureSynchronizedDataCollection) {
-        guard let capture, capture.synchronizer === synchronizer, let destination, let streamID, uploads.count < 2,
+        if let depthCapture, depthCapture.synchronizer === synchronizer {
+            sendDepth(collection, from: depthCapture)
+            return
+        }
+        guard let capture, capture.synchronizer === synchronizer, let destination, let streamID,
+              !usbSending, usb != nil || uploads.count < 2,
               let left = collection.synchronizedData(for: capture.leftOutput) as? AVCaptureSynchronizedSampleBufferData,
               let right = collection.synchronizedData(for: capture.rightOutput) as? AVCaptureSynchronizedSampleBufferData,
               !left.sampleBufferWasDropped, !right.sampleBufferWasDropped else { return }
@@ -476,7 +723,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         let metadata = FrameMetadata(model: model, hardwareIdentifier: hardwareIdentifier,
                                      left: leftFrame.intrinsics, right: rightFrame.intrinsics,
                                      translationMeters: [translation.x, translation.y, translation.z],
-                                     timestampMs: leftTime * 1_000,
+                                     rightRotation: capture.rightRotation, timestampMs: leftTime * 1_000,
                                      captureToCallbackMs: callbackAge,
                                      captureToUploadMs: captureAge(at: leftPTS, in: capture.session))
         guard let json = try? JSONEncoder().encode(metadata) else { return }
@@ -484,6 +731,11 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         appendChunk(json, to: &body)
         appendChunk(leftFrame.jpeg, to: &body)
         body.append(rightFrame.jpeg)
+
+        if let usb {
+            sendOverUSB(body, on: usb)
+            return
+        }
 
         var request = URLRequest(url: destination)
         request.httpMethod = "POST"
@@ -500,6 +752,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
             self.queue.async {
                 guard self.streamID == streamID else { return }
                 self.uploads.removeValue(forKey: leftTime)
+                guard self.usb == nil else { return }
                 if let statusCode, (200..<300).contains(statusCode) {
                     if !self.sentFirstFrame || self.lastNetworkError != nil {
                         let baseline = String(format: "%.1f", simd_length(translation) * 1_000)
@@ -534,7 +787,7 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         body.append(bytes)
     }
 
-    private func captureAge(at pts: CMTime, in session: AVCaptureMultiCamSession) -> Double? {
+    private func captureAge(at pts: CMTime, in session: AVCaptureSession) -> Double? {
         guard let clock = session.synchronizationClock else { return nil }
         let host = CMClockGetHostTimeClock()
         let captured = CMSyncConvertTime(pts, from: clock, to: host)
@@ -542,17 +795,31 @@ private final class StereoBridge: NSObject, ObservableObject, AVCaptureDataOutpu
         return age.isFinite && (0...1_000).contains(age) ? age : nil
     }
 
-    private func encode(_ sample: CMSampleBuffer, camera: String) -> (intrinsics: CameraIntrinsics, jpeg: Data)? {
-        guard let pixels = CMSampleBufferGetImageBuffer(sample),
-              let data = CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
-                                         attachmentModeOut: nil) as? Data,
-              data.count == MemoryLayout<simd_float3x3>.size else { return nil }
-        let matrix = data.withUnsafeBytes { $0.loadUnaligned(as: simd_float3x3.self) }
+    /// `fallback` is a calibration to use when the frame carries none: its matrix and the picture size it refers to.
+    private func encode(_ sample: CMSampleBuffer, camera: String, maxWidth: Int = 832,
+                        fallback: (matrix: simd_float3x3, reference: CGSize)? = nil)
+        -> (intrinsics: CameraIntrinsics, jpeg: Data)? {
+        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return nil }
         let width = CVPixelBufferGetWidth(pixels)
         let height = CVPixelBufferGetHeight(pixels)
+        var matrix: simd_float3x3
+        if let data = CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+                                      attachmentModeOut: nil) as? Data,
+           data.count == MemoryLayout<simd_float3x3>.size {
+            matrix = data.withUnsafeBytes { $0.loadUnaligned(as: simd_float3x3.self) }
+        } else if let fallback, fallback.reference.width > 0 {
+            let scale = Float(width) / Float(fallback.reference.width)
+            matrix = fallback.matrix
+            matrix.columns.0.x *= scale
+            matrix.columns.1.y *= scale
+            matrix.columns.2.x *= scale
+            matrix.columns.2.y *= scale
+        } else {
+            return nil
+        }
         // Keep enough samples for the 480-pixel common field of view without
         // paying for extra pixels in the encoder, link, and JPEG decoder.
-        let jpegWidth = min(832, width)
+        let jpegWidth = min(maxWidth, width)
         let jpegHeight = Int((Double(jpegWidth) * Double(height) / Double(width)).rounded())
         let scaleX = CGFloat(jpegWidth) / CGFloat(width)
         let scaleY = CGFloat(jpegHeight) / CGFloat(height)

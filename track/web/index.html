@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Hand tracking</title>
+ <link rel="icon" href="data:,">
+ <link rel="stylesheet" href="/style.css">
+ <script type="importmap">{"imports":{"three":"/deps/three/build/three.module.js","three/addons/":"/deps/three/examples/jsm/"}}</script>
+</head>
+<body>
+ <main id="scene" aria-label="Model hand that follows yours">
+  <aside class="panel left">
+   <canvas id="preview" width="480" height="640" aria-label="What the phone sees, with the tracked joints"></canvas>
+   <p id="status" role="status">Connecting to the phone…</p>
+   <p id="hint"></p>
+   <p class="small" id="numbers"></p>
+   <div class="row">
+    <label>Hand
+     <select id="side">
+      <option value="">Auto</option>
+      <option>Right</option>
+      <option>Left</option>
+     </select>
+    </label>
+    <button id="relearn" title="Forget the measured size of your hand and measure it again.">Relearn hand</button>
+   </div>
+   <div class="row">
+    <button id="forward" title="Point your flat hand straight ahead, then press: that direction becomes forward. Key: F">Set forward</button>
+    <button id="recenter" title="Put the model hand back at the middle of the table. Key: R">Recenter</button>
+   </div>
+   <div class="row">
+    <button id="test" class="primary" title="Twelve poses, one at a time: hold each and press Space to measure it. Saved for checking.">Run pose test</button>
+   </div>
+  </aside>
+  <aside class="panel right" aria-live="off">
+   <table class="angles">
+    <tr><th>Roll</th><td id="roll">—</td></tr>
+    <tr><th>Pitch</th><td id="pitch">—</td></tr>
+    <tr><th>Yaw</th><td id="yaw">—</td></tr>
+   </table>
+   <p id="words">—</p>
+   <p class="small" id="grip">—</p>
+   <p class="small legend">Zero is a flat hand, palm down, fingers straight ahead. Roll + lowers the right edge of the
+    hand (right hand: thumb up is +90). Pitch + dips the fingertips. Yaw + swings the fingers left.</p>
+  </aside>
+  <section id="prompt" hidden>
+   <p id="promptStep"></p>
+   <p id="promptText"></p>
+   <p id="promptClock"></p>
+  </section>
+  <section id="report" hidden></section>
+ </main>
+ <script type="module" src="/main.js"></script>
+</body>
+</html>

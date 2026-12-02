@@ -163,6 +163,20 @@ export function createMeshHand() {
    }
    poseFingers(opennessAt(now));
   },
+  // Pose each finger on its own. `angles`: per finger from index to little finger, [spread, knuckle bend,
+  // middle bend, end bend] in radians; `thumbCurl`: 0 with the thumb out, 1 with it folded across the palm.
+  setFingers(angles, thumbCurl = 0) {
+   fingers.forEach(({joints, splay}, k) => {
+    const [spread, knuckle, middle, end] = angles[3 - k];
+    joints[0].rotation.set(knuckle, 0, splay + spread);
+    joints[1].rotation.x = middle;
+    joints[2].rotation.x = end;
+   });
+   const curl = MathUtils.clamp(thumbCurl, 0, 1);
+   thumb[0].rotation.set(.22 + .43 * curl, -.18 - .09 * curl, -.93 + 1.38 * curl);
+   thumb[1].rotation.x = .12 + .04 * curl;
+   thumb[2].rotation.x = .055 + .175 * curl;
+  },
   setHandedness(side) {
    hand.scale.x = side === 'Left' ? -1 : 1;
   },
