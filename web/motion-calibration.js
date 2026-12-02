@@ -3,14 +3,26 @@
 // stands; their lengths give how far the operator reaches, which sets how much the arm moves per centimetre.
 import {Matrix4, Quaternion, Vector3} from 'three';
 
-export const CALIBRATION_STEPS = [
+export const ALL_CALIBRATION_STEPS = [
  {key: 'rest', prompt: 'Hold your hand still at rest, close to your body.'},
  {key: 'forward', prompt: 'Reach forward as far as is comfortable and hold still.'},
  {key: 'up', prompt: 'Raise your hand as high as is comfortable and hold still.'},
  {key: 'down', prompt: 'Lower your hand as far as is comfortable and hold still.'},
  {key: 'left', prompt: 'Move your hand to the left as far as is comfortable and hold still.'},
  {key: 'right', prompt: 'Move your hand to the right as far as is comfortable and hold still.'},
+ // Three hand poses, for pitch. The tracker's reading of how far the fingers are tipped is biased (a level hand
+ // and a hand pointing down can read only some tens of degrees apart), so its readings at three known poses
+ // are recorded and the readings in between are stretched to fit them.
+ {key: 'poseDown', pose: true, prompt: 'Point your fingers straight down at the table and hold still. (Gripper down.)'},
+ {key: 'poseFlat', pose: true, prompt: 'Hold your hand flat, fingers pointing forward, and hold still. (Gripper forward.)'},
+ {key: 'poseUp', pose: true, prompt: 'Show your palm to the camera, fingers pointing up, and hold still. (Gripper up.)'},
 ];
+// The pose steps are not asked for at present (user, 2026-12-02: back to the iteration before them).
+export const CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => !step.pose);
+const POSE_READ_MS = 1800;  // time to read a pose prompt and get the hand there
+const POSE_SPREAD = Math.cos(12 * Math.PI / 180);  // fingers' direction steady within 12 degrees
+const POSE_CHANGE = Math.cos(20 * Math.PI / 180);  // and at least 20 degrees from the pose before
+const POSE_GAP = 12;        // degrees the tracker's readings of two neighbouring poses must differ by
 const STILL_MS = 600;       // how long the hand must stay put
 const STILL_SPREAD = .02;   // within this many metres
 const MIN_SAMPLES = 6;
@@ -20,23 +32,41 @@ const READ_MS = 900;        // time to read a prompt before a capture can happen
 const GAIN_RANGE = [1, 4];
 
 export class MotionCalibration {
- constructor() {
+ constructor(steps = CALIBRATION_STEPS) {
+  this.steps = steps;
   this.index = 0;
   this.points = {};
+  this.poses = {};
+  this.lastPose = null;
   this.samples = [];
   this.stepStarted = null;
   this.last = null;
  }
 
- get step() { return CALIBRATION_STEPS[this.index] ?? null; }
- get done() { return this.index >= CALIBRATION_STEPS.length; }
+ get step() { return this.steps[this.index] ?? null; }
+ get done() { return this.index >= this.steps.length; }
 
  // position: the hand in the camera's frame, metres. Returns the key of a step captured by this sample.
- push(position, time) {
+ // fingers: unit vector along the fingers in the same frame (needed for the pose steps).
+ push(position, time, fingers = null) {
   if (this.done) return null;
   this.stepStarted ??= time;
-  this.samples.push({position: position.clone(), time});
+  if (this.step.pose && !fingers) return null;
+  this.samples.push({position: position.clone(), fingers: fingers?.clone() ?? null, time});
   while (time - this.samples[0].time > STILL_MS) this.samples.shift();
+  if (this.step.pose) {
+   if (time - this.stepStarted < POSE_READ_MS || this.samples.length < MIN_SAMPLES ||
+       time - this.samples[0].time < .75 * STILL_MS || this.samples.some(sample => !sample.fingers)) return null;
+   const direction = this.samples.reduce((sum, sample) => sum.add(sample.fingers), new Vector3()).normalize();
+   if (this.samples.some(sample => sample.fingers.dot(direction) < POSE_SPREAD)) return null;
+   if (this.lastPose && direction.dot(this.lastPose) > POSE_CHANGE) return null;
+   const {key} = this.step;
+   this.poses[key] = this.lastPose = direction;
+   this.index++;
+   this.samples = [];
+   this.stepStarted = time;
+   return key;
+  }
   if (time - this.stepStarted < READ_MS || this.samples.length < MIN_SAMPLES ||
       time - this.samples[0].time < .75 * STILL_MS) return null;
   const mean = this.samples.reduce((sum, sample) => sum.add(sample.position), new Vector3())
@@ -90,6 +120,20 @@ export class MotionCalibration {
    gain(reach.forward, hand.forward),
    Math.max(gain(reach.left, hand.left), gain(reach.right, hand.right)),
    Math.max(gain(reach.up, hand.up), gain(reach.down, hand.down)));
-  return {rotation, axisGain, axisGainBack: axisGain.clone(), originOffset: new Vector3(), rest: rest.clone(), hand};
+  // The tracker's reading, in degrees from straight down, of the fingers at the three poses.
+  const read = key => this.poses[key] ? Math.acos(Math.max(-1, Math.min(1,
+   -this.poses[key].clone().applyQuaternion(rotation).z))) * 180 / Math.PI : null;
+  const pitch = {down: read('poseDown'), flat: read('poseFlat'), up: read('poseUp')};
+  const usable = pitch.down !== null && pitch.flat !== null && pitch.up !== null && pitch.flat - pitch.down >= POSE_GAP && pitch.up - pitch.flat >= POSE_GAP;
+  return {rotation, axisGain, axisGainBack: axisGain.clone(), originOffset: new Vector3(), rest: rest.clone(), hand,
+   pitch: usable ? pitch : null, pitchRead: pitch};
  }
+}
+
+// The fingers' true angle from straight down (degrees) for a reading of `measured`, given the readings at the
+// three calibration poses: down = 0, flat = 90, up = 180, straight lines between, held at the ends.
+export function truePitch(measured, pitch) {
+ if (!pitch) return measured;
+ if (measured <= pitch.flat) return Math.max(0, 90 * (measured - pitch.down) / (pitch.flat - pitch.down));
+ return Math.min(180, 90 + 90 * (measured - pitch.flat) / (pitch.up - pitch.flat));
 }

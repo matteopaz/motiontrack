@@ -393,3 +393,36 @@ test('the pinch state is kept while the fingertips are out of the picture or the
  for (let i = 0; i < 12; i++) feed(pinched(.07));
  assert.equal(control.gripOpen, true);                               // seen clearly apart again for long enough
 });
+
+test('the pose is held while the fingers close, then follows the hand again', () => {
+ const run = hold => {
+  const control = new StereoHandControl(new Vector3());
+  control.gripGesture = 'pinch';
+  control.pinchHold = hold;
+  let time = 0;
+  // The hand at sideways offset x (metres) with the thumb tip `gap` metres from the index fingertip.
+  const feed = (x, gap) => {
+   const input = frame(.55, {x});
+   const world = input.trackingResult.world[0];
+   world[4] = {x: world[8].x + gap, y: world[8].y, z: 0};
+   control.ingest(input, time += 33);
+  };
+  for (let i = 0; i < 4; i++) feed(0, .07);
+  control.enable(time);
+  const start = control.target().clone();
+  // The fingers close over four frames while the tracked hand drifts 3 cm, as a pinch makes it do.
+  for (const [x, gap] of [[.008, .055], [.016, .04], [.024, .025], [.03, .012]]) feed(x, gap);
+  const duringPinch = control.target().distanceTo(start);
+  for (let i = 0; i < 12; i++) feed(.03, .012);   // fingers still: the hold ends after ten such frames
+  const settled = control.target().clone();
+  for (let i = 1; i <= 4; i++) feed(.03 + .01 * i, .012);   // a real 4 cm move with the pinch kept closed
+  return {duringPinch, afterHold: settled.distanceTo(start), followed: control.target().distanceTo(settled),
+   closed: !control.gripOpen};
+ };
+ const held = run(true), free = run(false);
+ assert.ok(held.closed && free.closed);
+ assert.ok(free.duringPinch > .025);                        // without the hold the drift goes to the arm
+ assert.ok(held.duringPinch < .002, `${held.duringPinch}`); // with it the arm stays put while the fingers move
+ assert.ok(held.afterHold < .004);                          // and does not jump when the hold ends
+ assert.ok(Math.abs(held.followed - .04) < .004, `${held.followed}`);  // then it follows the hand as before
+});

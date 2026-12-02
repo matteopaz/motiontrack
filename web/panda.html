@@ -29,6 +29,7 @@
   </div>
   <div class="source-control" role="group" aria-label="Control source">
    <button id="phoneMode" aria-pressed="true">iPhone</button>
+   <button id="camteleopMode" aria-pressed="false" title="Hand poses from the cam-teleop tracker (needs npm run camteleop).">CamTeleop</button>
    <button id="mouseMode" aria-pressed="false">Mouse</button>
   </div>
   <a href="/hand?stereo=1">Hand workspace <span aria-hidden="true">↗</span></a>
@@ -60,16 +61,27 @@
     <input id="gain" type="range" min="0.1" max="4" step="0.1" value="2">
     <output id="gainValue" for="gain">2.0×</output>
    </label>
+   <label id="wristControl" class="gain" hidden title="cam-teleop's hand rotation gain: how far the gripper turns for a turn of your hand.">Rotation gain
+    <input id="wristGain" type="range" min="0" max="4" step="0.05" value="1.5">
+    <output id="wristGainValue" for="wristGain">1.50×</output>
+   </label>
+   <label id="pipelineControl" class="task" hidden title="What turns the tracked hand into arm motion: cam-teleop’s own mapping and controller, or this page’s mapping and our controller.">Mapping + controller
+    <select id="camPipeline">
+     <option value="full">cam-teleop’s</option>
+     <option value="ours">ours</option>
+    </select>
+   </label>
    <p class="grasp" id="objectStatus" role="status">Gripper open</p>
   </aside>
   <aside class="preview-panel" id="previewPanel" aria-label="iPhone preview">
    <div class="preview-header">
-    <span>iPhone preview</span>
+    <span id="previewTitle">iPhone preview</span>
     <button id="refocus" title="Refocus the phone cameras on your hand, then hold focus.">Refocus</button>
     <button id="togglePreview" aria-expanded="true" aria-controls="previewBody">Hide</button>
    </div>
    <div id="previewBody">
     <iframe id="stereoFrame" title="Mirrored iPhone stereo feed"></iframe>
+    <img id="camPreview" alt="The cam-teleop tracker's camera view with the tracked hand drawn in" hidden>
     <p class="preview-stats">
      <span id="depth">Depth —</span><span id="fps">— fps</span>
      <span id="lag" title="Distance between the commanded target and the gripper.">Lag —</span>
@@ -80,7 +92,7 @@
    </div>
   </aside>
   <footer class="stage-footer">
-   <p id="controlsHint">Pinch thumb and index finger together to close the gripper, and spread them to release.</p>
+   <p id="controlsHint">Press the space bar to close the gripper, and again to open it.</p>
    <div class="actions">
     <button id="resetView" title="Restore operator view">Reset view</button>
     <button id="resetScene">Reset scene</button>

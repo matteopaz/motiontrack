@@ -10,7 +10,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from panda_sim import TASKS, PandaSim
 
-ORIGINS = ('http://127.0.0.1:8000', 'http://localhost:8000')
+# The page is served on 8000 from the main checkout and on 8100 from a second worktree.
+ORIGINS = tuple(f'http://{host}:{port}' for host in ('127.0.0.1', 'localhost') for port in (8000, 8100))
 # Stop following if the page stops sending poses (tab hidden, crash, network).
 POSE_TIMEOUT = .25
 
@@ -97,10 +98,16 @@ async def websocket(ws: WebSocket):
             elif kind == 'hold':
                 sim.hold()
                 owner = None
+            elif kind == 'controller':
+                # Which arm controller runs (None: this process's default); a change starts a new episode.
+                if sim.use_controller(msg.get('name')):
+                    owner = None
+            elif kind == 'recenter':
+                sim.recenter()
             elif kind == 'pose' and msg.get('epoch') == sim.epoch:
                 # Poses computed before a reset refer to the previous episode.
                 try:
-                    if sim.set_target(msg['p'], msg['q'], bool(msg['open'])):
+                    if sim.set_target(msg['p'], msg['q'], bool(msg['open']), msg.get('v')):
                         owner = ws
                         last_pose = time.monotonic()
                 except (KeyError, TypeError, ValueError):

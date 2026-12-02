@@ -11,6 +11,8 @@
     "stereo": ".venv/bin/uvicorn stereo_server:app --host 127.0.0.1 --port 8765",
     "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js",
     "panda": ".venv-panda/bin/uvicorn panda_server:app --host 127.0.0.1 --port 8001",
+    "camteleop": ".venv/bin/uvicorn camteleop_relay:app --host 127.0.0.1 --port 8768",
+    "test:camteleop": ".venv-panda/bin/python -m pytest -q tests/test_camteleop_control.py",
     "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py"
   },
   "keywords": [],

@@ -21,6 +21,7 @@ from robosuite.models.tasks import ManipulationTask
 from scipy.spatial.transform import Rotation
 import demos
 from panda_control import OurController
+from camteleop_control import CamTeleopController
 
 # Images are stored top row first, as robomimic's datasets are.
 robosuite.macros.IMAGE_CONVENTION = 'opencv'
@@ -67,7 +68,9 @@ REACH_INNER = .20
 EDGE_TILT = (40, 70)
 # Largest lean of the gripper from straight down, degrees (Tool Hang needs more to hook the tool).
 MAX_TILT = 30
-MAX_TILT_OURS = 45  # as in the 21:02 Square success; beyond this the wrist runs into its joint stops
+# Lean cap on our controller, as in the 21:02 Square success on 11-30. 180 (no cap) was tried on 2026-12-01 late
+# and withdrawn with the pitch calibration it went with.
+MAX_TILT_OURS = 45
 
 # The block task's five blocks, shrunk to fit the Panda's 8 cm gripper and
 # pulled in to stay inside its reach. (name, rgb, full size, x, y)
@@ -124,6 +127,8 @@ TASKS = {
     'Lift': dict(env='Lift', label='Lift', goal='Lift the cube off the table.'),
     'Can': dict(env='PickPlaceCan', label='Can', goal='Move the can into its compartment of the other bin.',
                 reach=dict(y=(-.50, .50)),
+                # Starts from robosuite's own pose, where robomimic's Can demonstrations started, not tucked back.
+                tucked=False,
                 ),
     'Square': dict(env='NutAssemblySquare', label='Square', goal='Put the square nut on the square peg.'),
     'ToolHang': dict(env='ToolHang', label='Tool Hang', max_tilt=80,
@@ -174,6 +179,12 @@ def texture_color(model, material):
     return rgba
 
 
+CONTROLLERS = ('ours', 'robomimic', 'camteleop')
+# Controllers that take the target pose itself and set joint torques on every physics step.
+TORQUE_CONTROLLERS = dict(ours=OurController, camteleop=CamTeleopController)
+TABLE_CLEARANCE = .002  # m the fingertip pads are kept above the table under cam-teleop's mapping, as in its playground
+
+
 class PandaSim:
     def __init__(self, task='Blocks', images=False, recordings=RECORDINGS, controller=None, tucked=True):
         # tucked: unpaired episodes start from START_QPOS instead of robosuite's pose over the table's middle.
@@ -181,10 +192,11 @@ class PandaSim:
         # Instant joints (PANDA_INSTANT=1, our controller only, off by default): the inverse-kinematics solution
         # is written straight to the joints every tick, with no arm dynamics and no speed limits.
         self.instant = os.environ.get('PANDA_INSTANT') == '1'
-        # controller: 'ours' (panda_control.py, 50 Hz) or 'robomimic' (robosuite's OSC_POSE, 20 Hz), for the
-        # benchmark tasks. Default from PANDA_CONTROLLER, else ours (user decision 2026-11-30).
-        self.choice = controller or os.environ.get('PANDA_CONTROLLER', 'ours')
-        assert self.choice in ('ours', 'robomimic')
+        # controller: 'ours' (panda_control.py, 50 Hz), 'robomimic' (robosuite's OSC_POSE, 20 Hz) or 'camteleop'
+        # (cam-teleop's differential IK, camteleop_control.py; targets are then taken as cam-teleop's mapping
+        # gives them). Default from PANDA_CONTROLLER, else ours (user decision 2026-11-30).
+        self.default_choice = self.choice = controller or os.environ.get('PANDA_CONTROLLER', 'ours')
+        assert self.choice in CONTROLLERS
         # images: also render the benchmark's camera views each step and save them. Off: the comparison is state only.
         self.images, self.recordings = images, pathlib.Path(recordings)
         self.config = load_composite_controller_config(controller='BASIC', robot='Panda')
@@ -211,15 +223,39 @@ class PandaSim:
         if self.env is not None:
             self.env.close()
         self.env, self.task, self.spec, self.scored, self.options = env, task, spec, scored, options
-        self.controller = spec.get('controller', self.choice)
+        # Blocks is not a benchmark task: it never runs robomimic's controller.
+        self.controller = spec.get('controller', self.choice) if self.choice == 'robomimic' else self.choice
         # Ticks per second: how often targets are read, state is published and a run step is recorded.
-        self.rate = spec.get('rate', OUR_HZ if self.controller == 'ours' else CONTROL_HZ)
+        self.rate = spec.get('rate', OUR_HZ if self.controller in TORQUE_CONTROLLERS else CONTROL_HZ)
         self.geom_count = None
         # Paired start: the robomimic demo whose first state each reset restores (None = random start).
         self.demo = None
         self.demos = demos.available(task)
         self.saved_count = self.count_saved()
         self.reset()
+
+    def use_controller(self, name=None):
+        """Switch the arm controller (None: back to this process's default) and start a new episode."""
+        name = name or self.default_choice
+        if name not in CONTROLLERS:
+            return False
+        if name != self.choice:
+            self.choice = name
+            self.load(self.task)
+        return True
+
+    def recenter(self):
+        """cam-teleop's Recenter: the arm returns to its start joints; the hand is taken up afresh after it."""
+        if not isinstance(self.ours, CamTeleopController):
+            return False
+        self.following = False
+        self.ours.feedforward = None
+        self.ours.recenter()
+        return True
+
+    @property
+    def recentering(self):
+        return isinstance(self.ours, CamTeleopController) and self.ours.joint_goal is not None
 
     def pair(self, dataset=None, index=0):
         """Start episodes from a robomimic demo's first state; dataset None returns to random starts."""
@@ -238,7 +274,7 @@ class PandaSim:
         # robosuite rebuilds its robot on every reset from this config. A paired start keeps robosuite's own
         # start joints: the demo's state is restored anyway, and robomimic's controller uses the start joints as
         # the posture it pulls toward, which must stay as it was when the demo was made.
-        tucked = self.tucked and not self.demo
+        tucked = self.tucked and self.spec.get('tucked', True) and not self.demo
         self.env.robot_configs[0]['initial_qpos'] = START_QPOS.copy() if tucked else None
         self.obs = self.env.reset()
         if self.demo:
@@ -277,11 +313,14 @@ class PandaSim:
         self.wrist_local = self.home_r.T @ (self.data.body('robot0_link6').xpos - self.home_p)
         self.target_p, self.target_r, self.closed = self.home_p.copy(), self.home_r.copy(), False
         self.ours = None
-        if self.controller == 'ours':
+        if self.controller in TORQUE_CONTROLLERS:
             robot = self.env.robots[0]
-            self.ours = OurController(self.model, self.data, self.site, robot._ref_arm_joint_vel_indexes,
-                                      robot._ref_arm_joint_pos_indexes, robot._ref_arm_joint_actuator_indexes,
-                                      robot.torque_limits)
+            self.ours = TORQUE_CONTROLLERS[self.controller](
+                self.model, self.data, self.site, robot._ref_arm_joint_vel_indexes,
+                robot._ref_arm_joint_pos_indexes, robot._ref_arm_joint_actuator_indexes, robot.torque_limits)
+            self.pads = [geom for geom in range(self.model.ngeom)
+                         if (mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, geom) or '').endswith('pad_collision')]
+            self.feed_until = 0.
             self.fingers = np.asarray(robot._ref_joint_gripper_actuator_indexes['right'], dtype=int)
             self.last_target = self.target_p.copy()
             self.target_velocity = np.zeros(3)
@@ -312,13 +351,50 @@ class PandaSim:
         return {axis: (low + (self.table_z if axis == 'z' else 0), high + (self.table_z if axis == 'z' else 0))
                 for axis, (low, high) in reach.items()}
 
-    def set_target(self, position, hand_quat, grip_open):
+    def set_target_camteleop(self, position, rotation, grip_open, feed):
+        """A target from cam-teleop's mapping: taken as given (the controller's own limits do the rest), except that
+        the fingertip pads are kept off the table, as `clampTableTarget` does in its playground. `feed`: the
+        target's own velocity, {linear: m/s, angular: rad/s, ms: how long it holds}, or None."""
+        if self.recentering:
+            return False
+        velocity = None
+        if isinstance(feed, dict):
+            linear, angular = np.asarray(feed['linear'], float), np.asarray(feed['angular'], float)
+            span = float(feed['ms'])
+            if linear.shape == (3,) and angular.shape == (3,) and np.all(np.isfinite(np.r_[linear, angular, span])):
+                velocity = [linear, angular]
+                self.feed_until = float(self.data.time) + np.clip(span, 0, 500) / 1000
+        # The pads' corners in the gripper's frame, as the fingers are now.
+        here_p, here_r = self.eef()
+        limits = self.limits()
+        lift = -np.inf
+        for geom in self.pads:
+            centre = here_r.T @ (self.data.geom_xpos[geom] - here_p)
+            axes = here_r.T @ self.data.geom_xmat[geom].reshape(3, 3)
+            for signs in np.ndindex(2, 2, 2):
+                corner = position + rotation @ (centre + axes @ ((2 * np.array(signs) - 1) * self.model.geom_size[geom]))
+                if limits['x'][0] <= corner[0] <= limits['x'][1] and limits['y'][0] <= corner[1] <= limits['y'][1]:
+                    lift = max(lift, self.table_z + TABLE_CLEARANCE - corner[2])
+        if lift >= -1e-9:
+            position = position + [0, 0, max(0., lift)]
+            if velocity:
+                velocity[0][2] = max(0., velocity[0][2])
+        self.ours.feedforward = velocity and tuple(velocity)
+        self.target_p, self.target_r, self.closed = position, rotation, not grip_open
+        self.following = True
+        if self.started is None:
+            self.started = float(self.data.time)
+        return True
+
+    def set_target(self, position, hand_quat, grip_open, feed=None):
         """position: grip-site target in world metres. hand_quat: block-task hand rotation, xyzw."""
         position = np.asarray(position, float)
         x, y, z, w = np.asarray(hand_quat, float)
         if position.shape != (3,) or not np.all(np.isfinite(np.r_[position, x, y, z, w])) or \
                 np.linalg.norm([x, y, z, w]) < .1:
             return False
+        if self.controller == 'camteleop':
+            return self.set_target_camteleop(position, quat_matrix([w, x, y, z]), grip_open, feed)
         limits = self.limits()
         target = np.array([np.clip(position[i], *limits[axis]) for i, axis in enumerate('xyz')])
         self.target_r = quat_matrix([w, x, y, z]) @ self.hand_to_grip
@@ -386,6 +462,8 @@ class PandaSim:
 
     def hold(self):
         self.following = False
+        if isinstance(self.ours, CamTeleopController):
+            self.ours.feedforward = None
 
     def step_ours(self):
         """One tick of our controller: the control law runs on every physics step."""
@@ -401,7 +479,9 @@ class PandaSim:
         # Finger actuators are position servos: one end of each range is open, the other closed.
         self.data.ctrl[self.fingers] = np.where(np.abs(low) > np.abs(high), high, low) if self.closed \
             else np.where(np.abs(low) > np.abs(high), low, high)
-        if self.instant and self.following:
+        if isinstance(self.ours, CamTeleopController) and self.data.time > self.feed_until:
+            self.ours.feedforward = None  # the hand's velocity only holds until its next sample was due
+        if self.instant and self.following and isinstance(self.ours, OurController):
             # No arm dynamics: the inverse-kinematics solution for the target pose is written to the joints. They
             # arrive within this one tick, moving evenly through its physics steps with the matching velocity,
             # so a held object is carried along instead of being left behind by a teleport.
@@ -577,7 +657,7 @@ class PandaSim:
         end = self.finished if self.finished is not None else float(self.data.time)
         fingers = self.data.qpos[self.env.robots[0]._ref_gripper_joint_pos_indexes['right']]
         return dict(epoch=self.epoch, model_id=self.model_id, task=self.task, goal=self.spec['goal'],
-                    scored=self.scored, controller=self.controller, instant=bool(self.instant and self.ours), demos=self.demos,
+                    scored=self.scored, controller=self.controller, instant=bool(self.instant and isinstance(self.ours, OurController)), demos=self.demos,
                     demo=self.demo and {key: self.demo[key] for key in ('dataset', 'index', 'seconds')},
                     run=dict(steps=len(self.run['actions']), saved=self.saved, count=self.saved_count),
                     elapsed=0. if self.started is None else end - self.started,
@@ -593,5 +673,5 @@ class PandaSim:
                     time=float(self.data.time), poses=np.round(poses, 5).ravel().tolist(),
                     eef=dict(p=position.tolist(), q=quat.tolist()),
                     target=dict(p=self.target_p.tolist(), q=target.tolist()),
-                    following=self.following, closed=self.closed,
+                    following=self.following, closed=self.closed, recentering=self.recentering,
                     opening=float(np.abs(fingers).sum()))

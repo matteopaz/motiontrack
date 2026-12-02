@@ -68,6 +68,7 @@ h1 { margin: 0; font-size: clamp(1.1rem, 2.4vw, 1.5rem); font-weight: 650; lette
 .preview-header, .preview-stats { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; font-size: .82rem; }
 .preview-header button { font-size: .77rem; padding: 2px 7px; }
 .preview-panel iframe { display: block; width: 100%; aspect-ratio: 16/9; border: 0; background: #0b100c; }
+.preview-panel img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #0b100c; }
 .preview-stats { color: #b3c4b2; margin: 0; flex-wrap: wrap; }
 .stage-footer {
  position: absolute;
