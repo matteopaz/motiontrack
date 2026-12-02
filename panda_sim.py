@@ -67,7 +67,9 @@ REACH_INNER = .20
 EDGE_TILT = (40, 70)
 # Largest lean of the gripper from straight down, degrees (Tool Hang needs more to hook the tool).
 MAX_TILT = 30
-MAX_TILT_OURS = 45  # as in the 21:02 Square success; beyond this the wrist runs into its joint stops
+# Lean cap on our controller, as in the 21:02 Square success on 11-30. 180 (no cap) was tried on 2026-12-01 late
+# and withdrawn with the pitch calibration it went with.
+MAX_TILT_OURS = 45
 
 # The block task's five blocks, shrunk to fit the Panda's 8 cm gripper and
 # pulled in to stay inside its reach. (name, rgb, full size, x, y)
@@ -124,6 +126,8 @@ TASKS = {
     'Lift': dict(env='Lift', label='Lift', goal='Lift the cube off the table.'),
     'Can': dict(env='PickPlaceCan', label='Can', goal='Move the can into its compartment of the other bin.',
                 reach=dict(y=(-.50, .50)),
+                # tucked=False here would start it from robosuite's own pose, where robomimic's Can demonstrations
+                # started. The 150 Can runs of 2026-12-02 were recorded from the tucked start, so that stays.
                 ),
     'Square': dict(env='NutAssemblySquare', label='Square', goal='Put the square nut on the square peg.'),
     'ToolHang': dict(env='ToolHang', label='Tool Hang', max_tilt=80,
@@ -238,7 +242,7 @@ class PandaSim:
         # robosuite rebuilds its robot on every reset from this config. A paired start keeps robosuite's own
         # start joints: the demo's state is restored anyway, and robomimic's controller uses the start joints as
         # the posture it pulls toward, which must stay as it was when the demo was made.
-        tucked = self.tucked and not self.demo
+        tucked = self.tucked and self.spec.get('tucked', True) and not self.demo
         self.env.robot_configs[0]['initial_qpos'] = START_QPOS.copy() if tucked else None
         self.obs = self.env.reset()
         if self.demo:

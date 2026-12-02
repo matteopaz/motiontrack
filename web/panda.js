@@ -9,7 +9,7 @@ import {
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
-import {CALIBRATION_STEPS, MotionCalibration} from './motion-calibration.js';
+import {CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
 
 const element = id => document.getElementById(id);
 const text = (id, value) => {
@@ -148,13 +148,19 @@ function build(buffer) {
  orbit.update();
  orbit.saveState();
  motion = new StereoHandControl(home, element('gain').valueAsNumber);
- motion.gripGesture = 'pinch';
+ // The gripper is toggled with the space bar for now (user, 2026-12-01): the pinch opened and closed on its own
+ // while the hand moved. 'pinch' brings the hand gesture back.
+ motion.gripGesture = 'key';
+ // As at 20:33 on 2026-11-30 ("the red dot tracking is perfect"): when stereo depth drops, hold the last depth 2 s.
+ motion.depthHoldMs = 2000;
  // Hand filtering is the control's stock one (user, 2026-12-01 00:10: "go back to old perception"). The
  // heavier smoothing, speed caps, line-of-sight correction and 2 s depth hold are options on the control, off.
  try {
   const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
-  if (saved?.version === CALIBRATION_VERSION) motion.calibrate(new Quaternion().fromArray(saved.q), new Vector3().fromArray(saved.gain),
-   new Vector3().fromArray(saved.back), new Vector3().fromArray(saved.rest), new Vector3().fromArray(saved.offset));
+  if (saved?.version === CALIBRATION_VERSION) {
+   calibration = {rotation: new Quaternion().fromArray(saved.q), rest: new Vector3().fromArray(saved.rest), hand: saved.hand,
+    pitch: saved.pitch ?? null};
+  }
  } catch { /* no usable saved calibration */ }
  const select = element('task');
  // The last entry is not a robot task: it opens the Hand workspace page (floating hand and blocks).
@@ -178,12 +184,16 @@ function restart() {
  home.set(...state.home.p);
  // With a calibration, the hand's rest point is this pose.
  motion.center.copy(home);
+ applyRanges();  // the arm's range depends on where this episode starts
  plane.constant = -(state.table_z + .02);
  mouseYaw = 0;
  motion.enabled = motion.started = false;
  motion.renderPosition.copy(home);
  motion.renderVelocity.set(0, 0, 0);
- motion.renderRotation.copy(palmDownRotation);
+ motion.renderRotation.copy(palmDownRotation).multiply(gripToFingers);  // fingers down = gripper down
+ gripSpin = 0;
+ pitchForward = false; pitchSince = null; pitchSmooth = 0;
+ steadyStarted = false;
  motion.gripOpen = mouseOpen = true;
  mouseGrip.copy(home);
  pointerKnown = false;
@@ -246,7 +256,7 @@ function setInput(next) {
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
  preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
-  ? 'Pinch thumb and index finger together to close the gripper, and spread them to release. Esc pauses.'
+  ? 'Press the space bar to close the gripper, and again to open it. Esc pauses.'
   : 'Move to aim. Click to close or open the gripper. Scroll up to lift. Q and E turn the gripper.');
  if (next === 'mouse') orbit.reset();
 }
@@ -298,7 +308,9 @@ window.addEventListener('message', event => {
  if (calibrating && motion.positionAt(now)) {
   const sample = motion.position.latest;
   // Only measured depth counts here: an estimated or held depth would bend the axes.
-  if (sample.source === 'stereo' && sample.time !== calibrating.lastTime && calibrating.push(sample.value, calibrating.lastTime = sample.time) &&
+  const fingers = motion.rotation.recent(now) ? fingersNow.set(0, 1, 0).applyQuaternion(motion.rotation.latest.value) : null;
+  if (sample.source === 'stereo' && sample.time !== calibrating.lastTime &&
+      calibrating.push(sample.value, calibrating.lastTime = sample.time, fingers) &&
       calibrating.done) finishCalibration();
  }
 });
@@ -332,18 +344,105 @@ element('enable').onclick = () => {
 };
 // Calibration by moving the hand: rest, then reach forward, up, down, left and right. It replaces Recenter.
 let calibrating = null, calibrationNote = '';
+const fingersNow = new Vector3(), pitchAxis = new Vector3(), pitchFix = new Quaternion();
+const straightDown = new Vector3(0, 0, -1);
+// Turns a hand rotation (workspace frame) so its fingers sit at their true angle from straight down, using the
+// tracker's readings at the three calibration poses; the fingers stay in the same vertical plane, and the
+// hand's roll and heading are untouched.
+// Pitch is two-state (user, 2026-12-01 late): the gripper points straight down or level, forward, and moves
+// smoothly between the two. Measured live with continuous pitch: the command jumped up to 50 degrees in a tick
+// and the arm could not follow. A flat hand pointing at the phone is the pose the tracker reads worst, so the
+// state does not rest on single readings there: it changes only on a steady reading (longer to go back down
+// than to go forward), there is a wide band in between where nothing changes, and it is held while the hand
+// is not tracked.
+// Off (user, 2026-12-02: "take away binary pitch the roll is weird now"): pitch follows the fingers continuously.
+const PITCH_BINARY = false;
+const PITCH = {forwardAbove: 60, downBelow: 32, forwardMs: 150, downMs: 300, seconds: .22};
+let pitchForward = false, pitchSince = null, pitchSmooth = 0;
+// Roll (the hand's turn about its own fingers) is smoothed more than the rest (user, 2026-12-02: "filter roll a
+// bit, it is quite noisy"). The fingers' direction passes through untouched; only the turn about it is eased,
+// with this time constant, so pitch, heading and position respond as before.
+const ROLL_SECONDS = .25;
+const steadyRotation = new Quaternion(), rollSwing = new Quaternion(), rollTwist = new Quaternion();
+const steadyFingers = new Vector3(), rollError = new Quaternion();
+let steadyStarted = false;
+function steadyRoll(rotation, dt) {
+ if (!steadyStarted) { steadyRotation.copy(rotation); steadyStarted = true; return rotation; }
+ // Carry the smoothed hand over to the new fingers direction by the shortest turn (which adds no roll) ...
+ fingersNow.set(0, 1, 0).applyQuaternion(rotation);
+ steadyFingers.set(0, 1, 0).applyQuaternion(steadyRotation);
+ steadyRotation.premultiply(rollSwing.setFromUnitVectors(steadyFingers, fingersNow));
+ // ... then what is left between it and the new reading is a turn about the fingers: take part of it.
+ rollError.copy(rotation).multiply(steadyRotation.clone().invert());
+ let angle = 2 * Math.atan2(rollError.x * fingersNow.x + rollError.y * fingersNow.y + rollError.z * fingersNow.z, rollError.w);
+ if (angle > Math.PI) angle -= 2 * Math.PI;
+ if (angle < -Math.PI) angle += 2 * Math.PI;
+ steadyRotation.premultiply(rollTwist.setFromAxisAngle(fingersNow, angle * (1 - Math.exp(-dt / ROLL_SECONDS)))).normalize();
+ return rotation.copy(steadyRotation);
+}
+function updatePitch(now, dt, rotation, tracked) {
+ if (calibration?.pitch && tracked) {
+  fingersNow.set(0, 1, 0).applyQuaternion(rotation);
+  const reading = truePitch(Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI, calibration.pitch);
+  const wantsChange = pitchForward ? reading < PITCH.downBelow : reading > PITCH.forwardAbove;
+  if (!wantsChange) pitchSince = null;
+  else {
+   pitchSince ??= now;
+   if (now - pitchSince >= (pitchForward ? PITCH.downMs : PITCH.forwardMs)) {
+    pitchForward = !pitchForward;
+    pitchSince = null;
+   }
+  }
+ } else pitchSince = null;
+ pitchSmooth += ((pitchForward ? 90 : 0) - pitchSmooth) * (1 - Math.exp(-dt / PITCH.seconds));
+}
+// Off (user, 2026-12-02: "go back to the iteration before"): the hand's rotation is used as the tracker reads it.
+const PITCH_CORRECTION = false;
+function correctPitch(rotation) {
+ if (!PITCH_CORRECTION || !calibration?.pitch) return rotation;
+ fingersNow.set(0, 1, 0).applyQuaternion(rotation);
+ const measured = Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI;
+ pitchAxis.crossVectors(straightDown, fingersNow);
+ if (pitchAxis.lengthSq() < 1e-6) pitchAxis.set(1, 0, 0).applyQuaternion(rotation);  // fingers vertical: tip about the knuckle line
+ pitchFix.setFromAxisAngle(pitchAxis.normalize(), ((PITCH_BINARY ? pitchSmooth : truePitch(measured, calibration.pitch)) - measured) * Math.PI / 180);
+ return rotation.premultiply(pitchFix);
+}
 // Bumped when the calibration's meaning changes, so an older saved one is not reused.
-const CALIBRATION_VERSION = 3;
+const CALIBRATION_VERSION = 5;
 const CALIBRATION_KEY = 'panda-motion-calibration';
+// What a calibration measures: the camera-to-workspace rotation, the hand's rest point, and how far the hand
+// reached from rest in each direction (metres). The gains are NOT stored: they are worked out from these and
+// the arm's range from wherever the current episode starts, so the hand's full reach is always the arm's full
+// reach, also from a paired start that differs from the start the calibration was made at.
+let calibration = null, pitchNote = '';
+const WORK_SIDE = Infinity, WORK_UP = Infinity;  // no extra limit: the arm's whole box (limits of .30 were tried and withdrawn)
 function armReach() {
- // How far the arm can go from its start pose: forward to full extension (fingertips at the reach radius from
- // the shoulder), up, down and sideways to the edges of its box.
- const {y, z} = state.limits;
+ // How far the arm can go from its start pose: forward as far as a straight-down gripper reaches at this height,
+ // back to the near edge, and up, down and sideways to the edges of its box.
+ const {x, y, z} = state.limits;
  return {
-  // Up is limited to 30 cm above the start: no task needs more, and a smaller range means a gentler gain.
-  forward: state.reach.forward_x - home.x, up: Math.min(z[1] - home.z, .30), down: home.z - z[0],
-  left: y[1] - home.y, right: home.y - y[0],
+  // Sideways and upward the arm's box is far bigger than any task needs (50 cm each side, 50 cm up): matching
+  // the hand's reach to all of it sent the arm into its corners, where it folds against its joint stops.
+  // WORK_SIDE and WORK_UP keep the mapped range to the working area over the table.
+  forward: state.reach.forward_x - home.x, back: home.x - x[0],
+  up: Math.min(z[1] - home.z, WORK_UP), down: home.z - z[0],
+  left: Math.min(y[1] - home.y, WORK_SIDE), right: Math.min(home.y - y[0], WORK_SIDE),
  };
+}
+// Match the hand's reach to the arm's from the current start: each direction gets its own gain, so the hand's
+// extreme that way is the arm's extreme that way (the price is a change of gain at the rest point).
+function applyRanges() {
+ if (!calibration || !state || !motion) return;
+ const arm = armReach(), hand = calibration.hand;
+ const gain = (armRange, handRange) => MathUtils.clamp(Math.max(armRange, .02) / Math.max(handRange, .02), .3, 8);
+ // The calibration has no backward reach: behind the rest point the forward gain is used.
+ const forward = gain(arm.forward, hand.forward);
+ motion.calibrate(calibration.rotation, new Vector3(forward, gain(arm.left, hand.left), gain(arm.up, hand.up)),
+  new Vector3(forward, gain(arm.right, hand.right), gain(arm.down, hand.down)), calibration.rest, null);
+ const cm = value => Math.round(100 * value);
+ calibrationNote = `Your reach → the arm's: forward ${cm(hand.forward)} → ${cm(arm.forward)} cm, ` +
+  `left ${cm(hand.left)} → ${cm(arm.left)}, right ${cm(hand.right)} → ${cm(arm.right)}, ` +
+  `up ${cm(hand.up)} → ${cm(arm.up)}, down ${cm(hand.down)} → ${cm(arm.down)}.` + pitchNote;
 }
 function finishCalibration() {
  const result = calibrating.result(armReach());
@@ -352,18 +451,16 @@ function finishCalibration() {
   calibrationNote = result.error + ' Press Calibrate to try again.';
   return;
  }
- motion.calibrate(result.rotation, result.axisGain, result.axisGainBack, result.rest, result.originOffset);
+ calibration = {rotation: result.rotation, rest: result.rest, hand: result.hand, pitch: result.pitch};
+ const shown = value => value === null ? '—' : Math.round(value) + '°';
+ pitchNote = ` Pitch readings: down ${shown(result.pitchRead.down)}, flat ${shown(result.pitchRead.flat)}, up ${shown(result.pitchRead.up)}` +
+  (result.pitch ? ' (mapped to 0°, 90°, 180°).' : ' — too close together to use; pitch is not corrected. Recalibrate.');
+ if (result.pitchRead.down === null) pitchNote = '';
  element('gain').value = 1;
  element('gain').dispatchEvent(new Event('input'));
- localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), gain: result.axisGain.toArray(),
-  back: result.axisGainBack.toArray(), rest: result.rest.toArray(), offset: result.originOffset.toArray(),
-  version: CALIBRATION_VERSION}));
- const cm = value => Math.round(100 * value);
- calibrationNote = `Calibrated: your reach ${cm(result.hand.forward)} cm forward, ` +
-  `${cm(result.hand.left + result.hand.right)} cm across, ${cm(result.hand.up + result.hand.down)} cm up and down. ` +
-  `Your full reach is the arm's full reach (${result.axisGain.x.toFixed(1)}× forward, ` +
-  `${result.axisGain.y.toFixed(1)}× left, ${result.axisGainBack.y.toFixed(1)}× right, ` +
-  `${result.axisGain.z.toFixed(1)}× up, ${result.axisGainBack.z.toFixed(1)}× down).`;
+ localStorage.setItem(CALIBRATION_KEY, JSON.stringify({q: result.rotation.toArray(), rest: result.rest.toArray(),
+  hand: result.hand, pitch: result.pitch, version: CALIBRATION_VERSION}));
+ applyRanges();
 }
 element('calibrate').onclick = () => {
  if (!motion || !state) return;
@@ -399,12 +496,27 @@ element('gain').addEventListener('input', event => {
 });
 window.addEventListener('keydown', event => {
  if (event.code === 'Escape') pause();
+ if (event.code === 'Space' && !event.repeat && input === 'phone' && motion?.gripGesture === 'key') {
+  // Space would also press whichever button has focus: take the focus away and swallow the key.
+  event.preventDefault();
+  document.activeElement?.blur?.();
+  motion.gripOpen = !motion.gripOpen;
+ }
  // The mouse has no wrist, so two keys turn the gripper about vertical.
  const turn = input === 'mouse' && !event.metaKey && !event.ctrlKey && {KeyQ: 1, KeyE: -1}[event.code];
  if (turn) mouseYaw = MathUtils.clamp(mouseYaw + turn * Math.PI / 24, -Math.PI, Math.PI);
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 
+// true: gripper locked pointing down, spin only (the default in NVIDIA Isaac Lab's hand teleop, and what most
+// working bare-hand projects do). false: the gripper takes the hand's full orientation.
+const GRIPPER_DOWN = false;
+// The gripper points where the hand's fingers point (user, 2026-12-01 evening): the hand's +y (along the fingers)
+// becomes the gripper's pointing axis; the knuckle line stays the gripper's x. Fingers down = gripper down.
+const fingersToGrip = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
+const gripToFingers = fingersToGrip.clone().invert();
+const knuckleLine = new Vector3();
+let gripSpin = 0;
 const hudRotation = new Quaternion(), hudHome = new Quaternion(), hudAxis = new Vector3();
 const palmUndo = palmDownRotation.clone().invert();
 // Turn about the vertical (degrees, counter-clockwise positive seen from above) and lean from it, of a rotation.
@@ -428,7 +540,7 @@ function updateHud(now, active) {
  // What the page reads from the hand, and what the gripper actually did, so a turn that does not come through
  // can be traced to tracking (hand number does not change) or to the arm (hand changes, gripper does not).
  const handPose = input === 'phone' && motion && motion.rotation.recent(now) ? turnAndLean(
-  hudRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace).multiply(palmUndo)) : null;
+  correctPitch(hudRotation.copy(motion.rotation.latest.value).premultiply(motion.cameraToWorkspace)).multiply(fingersToGrip).multiply(palmUndo)) : null;
  const [gw, gx, gy, gz] = state?.eef.q ?? [];
  const [hw, hx, hy, hz] = state?.home.q ?? [];
  const gripPose = live ? turnAndLean(hudRotation.set(gx, gy, gz, gw).multiply(hudHome.set(hx, hy, hz, hw).invert())) : null;
@@ -479,9 +591,9 @@ function updateHud(now, active) {
   : !orientation ? 'Show one hand to both rear cameras.'
   : !position ? 'Translation holds until stereo depth returns.'
   : calibrating ? calibrating.step.prompt
-  : active ? 'Palm down with fingers forward points the gripper straight down.'
+  : active ? 'The gripper points where your fingers point: fingers down is gripper down. Space bar closes and opens it.'
   : !motion.calibration ? (calibrationNote || 'Press Calibrate, then follow the six prompts here.')
-  : (calibrationNote ? calibrationNote + ' ' : '') + 'Hold your palm down, fingers forward, and enable control. The arm goes to where your hand is in its range.');
+  : (calibrationNote ? calibrationNote + ' ' : '') + 'Enable control. The arm goes to where your hand is in its range.');
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);
@@ -546,13 +658,23 @@ function draw(now) {
   motion.target(handTarget);
   motion.origin.add(reachOffset.copy(clampReach(reachClamped.copy(handTarget))).sub(handTarget));
  }
- if (usable && !mouse) motion.render(now, dt);
+ if (usable && !mouse) {
+  motion.render(now, dt);
+  updatePitch(now, dt, motion.renderRotation, Boolean(motion.rotation.recent(now)));
+ }
  if (active) {
   target.copy(mouse ? mouseGrip : motion.renderPosition);
   if (mouse) rotation.setFromAxisAngle(vertical, mouseYaw).multiply(palmDownRotation);
-  // The gripper is the hand, rigidly: palm down with fingers forward is gripper straight down, and it turns
-  // and tilts with the hand (the gripper points the way the palm faces). User choice, 2026-12-01 00:10.
-  else rotation.copy(motion.renderRotation);
+  // GRIPPER_DOWN: the gripper always points straight down and only spins. Its spin is the direction of the
+  // hand's knuckle line (thumb side to little-finger side) seen from above, so turning the hand about the
+  // vertical spins the gripper, and no tilt of the hand can lean it. Otherwise the gripper is the hand, rigidly:
+  // palm down with fingers forward is straight down, and it turns and tilts with the hand.
+  else if (GRIPPER_DOWN) {
+   knuckleLine.set(1, 0, 0).applyQuaternion(motion.renderRotation);
+   // With the knuckle line near vertical there is no heading to read: keep the last spin.
+   if (Math.hypot(knuckleLine.x, knuckleLine.y) > .35) gripSpin = Math.atan2(-knuckleLine.x, knuckleLine.y);
+   rotation.setFromAxisAngle(vertical, gripSpin).multiply(palmDownRotation);
+  } else correctPitch(steadyRoll(rotation.copy(motion.renderRotation), dt)).multiply(fingersToGrip);
   if (!mouse) {
    target.copy(clampReach(motion.renderPosition));
   }

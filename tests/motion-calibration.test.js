@@ -101,3 +101,32 @@ test('a phone leaning back does not tilt the frame: a hand pointing straight dow
  // The reach at the lens slopes down by the tilt; only its level part counts as forward reach.
  assert.ok(Math.abs(result.hand.forward - .30 * cos) < 1e-6);
 });
+
+test('pose steps record the tracker pitch readings and truePitch stretches them', async () => {
+ const {MotionCalibration, ALL_CALIBRATION_STEPS: CALIBRATION_STEPS, truePitch} = await import('../web/motion-calibration.js');
+ const {Vector3} = await import('three');
+ const calibration = new MotionCalibration(CALIBRATION_STEPS);
+ const points = {rest: [0, 0, 0], forward: [.2, 0, 0], up: [0, 0, .2], down: [0, 0, -.2], left: [0, .2, 0], right: [0, -.2, 0]};
+ // Biased readings: fingers down reads 60 degrees from down, flat 95, up 130 (all in the forward-vertical plane).
+ const at = degrees => new Vector3(Math.sin(degrees * Math.PI / 180), 0, -Math.cos(degrees * Math.PI / 180));
+ const poses = {poseDown: at(60), poseFlat: at(95), poseUp: at(130)};
+ let time = 0;
+ for (const step of CALIBRATION_STEPS) {
+  let captured = null;
+  for (let k = 0; k < 200 && !captured; k++) {
+   time += 35;
+   captured = calibration.push(new Vector3(...(points[step.key] ?? [0, 0, 0])), time, poses[step.key] ?? at(60));
+  }
+  assert.equal(captured, step.key);
+ }
+ const result = calibration.result({forward: .4, up: .4, down: .1, left: .4, right: .4});
+ assert.ok(!result.error);
+ assert.ok(Math.abs(result.pitch.down - 60) < .5 && Math.abs(result.pitch.flat - 95) < .5 && Math.abs(result.pitch.up - 130) < .5);
+ assert.ok(Math.abs(truePitch(60, result.pitch)) < 1e-6);
+ assert.ok(Math.abs(truePitch(95, result.pitch) - 90) < 1e-6);
+ assert.ok(Math.abs(truePitch(130, result.pitch) - 180) < 1e-6);
+ assert.ok(Math.abs(truePitch(77.5, result.pitch) - 45) < 1e-6);
+ assert.equal(truePitch(40, result.pitch), 0);
+ assert.equal(truePitch(170, result.pitch), 180);
+ assert.equal(truePitch(77, null), 77);
+});

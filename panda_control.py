@@ -31,6 +31,7 @@ class OurController:
     # Pull of the spare degree of freedom toward the reset posture. The last joint is left out, so it can
     # stay turned; 0 keeps the arm at the joint angles closest to where it is now.
     posture_gain = 2.
+    blocked_turn_damping = .3
     limit_margin = .35  # rad; inside this the spare degree of freedom steers away from a joint limit
 
     def __init__(self, model, data, site, dofs, qpos, actuators, torque_limits):
@@ -83,6 +84,16 @@ class OurController:
             fastest = (np.abs(command) / self.max_joint_speed).max()
             if fastest > 1:
                 command /= fastest  # scaled as a whole, so the gripper keeps its direction of motion
+            # A joint on its stop cannot take part. Solving as if it could and then zeroing it stalls the whole
+            # arm (measured 2026-12-01: wrist joint 6 on its stop with a leaned gripper held the gripper 32 cm
+            # below a rising target). So solve again with only the free joints, position first: the gripper goes
+            # where it is asked, and the orientation gets what freedom is left.
+            blocked = ((q - self.lower < .05) & (command < 0)) | ((self.upper - q < .05) & (command > 0))
+            if blocked.any():
+                command = self.position_first(J, velocity, turn, spare, ~blocked)
+                fastest = (np.abs(command) / self.max_joint_speed).max()
+                if fastest > 1:
+                    command /= fastest
             # Brake into joint limits instead of pushing against them.
             command[(q - self.lower < .05) & (command < 0)] = 0
             command[(self.upper - q < .05) & (command > 0)] = 0
@@ -95,6 +106,29 @@ class OurController:
         inertia = self.mass[np.ix_(self.dofs, self.dofs)]
         torque = d.qfrc_bias[self.dofs] + inertia @ (self.servo_gain * (command - dq_now))
         d.ctrl[self.actuators] = np.clip(torque, self.torque_low, self.torque_high)
+
+    def position_first(self, J, velocity, turn, spare, free):
+        """Joint speeds using only the `free` joints: the gripper's linear velocity exactly (damped), then as much
+        of its turn rate as the remaining freedom allows, then the posture pull."""
+        cost = self.joint_cost[free]
+
+        def inverse(A, damping):
+            weighted = A.T / cost[:, None]
+            return weighted @ np.linalg.inv(A @ weighted + damping ** 2 * np.eye(len(A)))
+
+        Jp, Jo = J[:3, free], J[3:, free]
+        P = inverse(Jp, self.ik_damping)
+        move = P @ velocity
+        left = np.eye(free.sum()) - P @ Jp
+        # Heavily damped: with a joint out, the orientation is often barely reachable, and chasing it hard
+        # swings the arm through wild postures.
+        O = inverse(Jo @ left, self.blocked_turn_damping)
+        move += left @ O @ (turn - Jo @ move)
+        left = left @ (np.eye(free.sum()) - O @ Jo @ left)
+        move += left @ spare[free]
+        command = np.zeros(len(free))
+        command[free] = move
+        return command
 
     def snap(self, target_p, target_r, iterations=40):
         """Instant mode: solve the inverse kinematics for the target pose and write the answer straight to the

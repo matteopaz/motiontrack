@@ -10,11 +10,17 @@ const DEPTH_BRIDGE_MS = 240;
 const POSITION_RATE = 1.7;
 const MAX_LEAD_MS = 10;
 const FIST_OPENNESS = .15;
+// Pose hold while the fingers move: finger speed that counts as moving (thumb-index gap, palm widths per second),
+// frames of still fingers before the hold ends, and how much of the leftover offset survives each later frame.
+const PINCH_HOLD = {rate: 1.5, still: 10, fade: .985};
+const IDENTITY_TURN = Object.freeze(new Quaternion());
 const CAMERA_AXIS = Object.freeze(new Vector3(-1, 0, 0));
 // Hand gestures that close and open the gripper: the score to read, at or below which it closes, at or above
 // which it opens again, and a score clear enough to open on a single frame.
 const GRIP_GESTURES = {
  fist: {score: openness, close: FIST_OPENNESS, open: .70, clear: .92},
+ // No hand gesture: the page sets gripOpen itself (a key). The hand cannot open or close the gripper.
+ key: {score: () => null, close: -Infinity, open: Infinity, clear: Infinity},
  // A closed pinch is sticky, so it survives moving the hand: it opens only after the fingertips have read
  // clearly apart (open) for releaseMs without a break, and never while the hand moves faster than
  // releaseMaxSpeed (m/s), when blur spreads the fingertips.
@@ -155,6 +161,14 @@ export class StereoHandControl {
   // camera's axis. true: turn it by the angle between the two, so a hand that moves toward the edge of the
   // picture without turning is not seen as turning.
   this.rayCompensation = false;
+  // true: keep the reported pose still while the fingers open or close (see holdThroughPinch).
+  this.pinchHold = false;
+  this.poseBias = new Vector3();
+  this.turnBias = new Quaternion();
+  this.turnScratch = new Quaternion();
+  this.holding = null;
+  this.stillFrames = 0;
+  this.lastGap = null;
   this.calibration = null;
   // Keep moving across the picture on the last measured depth for this long after stereo depth is lost
   // (null: the estimator's short default).
@@ -194,6 +208,11 @@ export class StereoHandControl {
   this.cameraRevision = null;
   this.gripCandidateAt = null;
   this.releaseSince = null;
+  this.holding = null;
+  this.lastGap = null;
+  this.stillFrames = 0;
+  this.poseBias?.set(0, 0, 0);
+  this.turnBias?.identity();
  }
 
  ingest(frame, time) {
@@ -238,13 +257,13 @@ export class StereoHandControl {
   const fused = hasPatches && this.fusion.update(frame, image, world, this.side, orientation, openScore,
    time, this.rotation.latest?.value);
   if (fused) orientation = fused.wrist;
-  if (orientation) this.rotation.push(orientation, time);
   const gesture = GRIP_GESTURES[this.gripGesture];
   // A pinch is only read while the thumb tip and index fingertip are inside the picture and the tracker is
   // sure of the hand. Otherwise the tracker is guessing where they are, and the gripper keeps its last state.
   const tipsSeen = [4, 8].every(i => image[i] && [image[i].x, image[i].y].every(v => v >= .02 && v <= .98));
   const gripScore = this.gripGesture === 'fist' ? openScore
    : tipsSeen && label.score >= .8 ? gesture.score(world) : null;
+  const gripWasOpen = this.gripOpen;
   const wantsToggle = gripScore !== null && (this.gripOpen ? gripScore <= gesture.close : gripScore >= gesture.open);
   const clearRelease = !this.gripOpen && label.score >= .90 && gripScore >= gesture.clear;
   if (!this.gripOpen && gesture.releaseMs) {
@@ -263,9 +282,16 @@ export class StereoHandControl {
   } else {
    this.gripCandidateAt = time;
   }
+  const fingersMoving = this.fingersMoving(gripScore, time, this.gripOpen !== gripWasOpen);
+  if (orientation) {
+   orientation = this.holdThroughPinch(null, orientation.clone(), fingersMoving, false).orientation;
+   this.rotation.push(orientation, time);
+  }
 
   if (fused) {
-   if (fused.position) this.position.push(fused.position, time, fused.source);
+   if (fused.position) {
+    this.position.push(this.holdThroughPinch(fused.position, null, fingersMoving, true).position, time, fused.source);
+   }
    return;
   }
   const raw = finiteVector(frame.position, 3) && frame.position[0] < 0 ? frame.position : null;
@@ -274,7 +300,57 @@ export class StereoHandControl {
   // Keep lateral control during a short dropout. Hand size and wrist
   // rotation cannot change the held range or pull the sim forward/back.
   const ray = raw ? new Vector3(...raw).divideScalar(-raw[0]) : palmRay(image, camera, width, height);
-  if (ray) this.position.push(ray.multiplyScalar(this.depth.value), time, fromStereo ? 'stereo' : 'bridge');
+  if (ray) {
+   this.position.push(this.holdThroughPinch(ray.multiplyScalar(this.depth.value), null, fingersMoving, true).position,
+    time, fromStereo ? 'stereo' : 'bridge');
+  }
+ }
+
+ // Are the fingers opening or closing right now? True while the thumb-index gap changes faster than
+ // PINCH_HOLD.rate (palm widths per second), and on the frame the grip state switches.
+ fingersMoving(gap, time, toggled) {
+  if (!this.pinchHold) return false;
+  let moving = toggled;
+  if (gap !== null) {
+   const last = this.lastGap;
+   if (last && time > last.time && time - last.time < 200) {
+    moving ||= Math.abs(gap - last.value) / ((time - last.time) / 1000) > PINCH_HOLD.rate;
+   }
+   this.lastGap = {value: gap, time};
+  }
+  return moving;
+ }
+
+ // Hold the hand's pose still while the fingers open or close (after OAT, Chen et al., ICRA 2026: closing the
+ // fingers shifts where a camera hand tracker puts the wrist and how it reads the palm's tilt, so without this
+ // the arm lifts and turns exactly when it should stay put to grasp or release). When the fingers start moving,
+ // the pose just before is remembered and an offset is kept so the reported pose stays there; the offset stops
+ // being updated only after PINCH_HOLD.still frames without finger motion, and then fades out slowly so the
+ // calibrated mapping is not shifted for good. `advance` is true once per frame (on the position call).
+ holdThroughPinch(position, orientation, moving, advance) {
+  if (!this.pinchHold) return {position, orientation};
+  if (advance) {
+   if (moving) {
+    this.stillFrames = 0;
+    this.holding ??= {p: this.position.latest?.value.clone() ?? null, q: this.rotation.latest?.value.clone() ?? null};
+   } else if (this.holding && ++this.stillFrames >= PINCH_HOLD.still) {
+    this.holding = null;
+   }
+   if (!this.holding) this.poseBias.multiplyScalar(PINCH_HOLD.fade);
+  } else if (moving && !this.holding) {
+   this.holding = {p: this.position.latest?.value.clone() ?? null, q: this.rotation.latest?.value.clone() ?? null};
+   this.stillFrames = 0;
+  }
+  if (position) {
+   if (this.holding?.p) this.poseBias.copy(this.holding.p).sub(position);
+   position.add(this.poseBias);
+  }
+  if (orientation) {
+   if (this.holding?.q) this.turnBias.copy(this.holding.q).multiply(this.turnScratch.copy(orientation).invert());
+   else this.turnBias.slerp(IDENTITY_TURN, 1 - PINCH_HOLD.fade);
+   orientation.premultiply(this.turnBias);
+  }
+  return {position, orientation};
  }
 
  positionAt(now) {
