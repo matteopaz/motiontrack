@@ -9,7 +9,17 @@ import {
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
-import {CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
+import {CALIBRATION_STEPS as PLAIN_STEPS, PITCH_CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
+// The default since 2026-12-02 (user: "can we try calibrating pitch? ... have a lot of smoothing between the
+// two", then "nice this is pretty good. save this to main"): calibration also asks for fingers down and a flat
+// hand, and the gripper's lean is the fingers' lean stretched between those two readings (0 to 90 degrees), eased
+// with PITCH_SMOOTH_SECONDS. ?pitch=<seconds> in the address sets the easing; ?pitch=off gives the mapping before
+// it (the tracker's rotation as read, reaches only in the calibration), which keeps its own saved calibration.
+const PITCH_PARAM = new URLSearchParams(location.search).get('pitch');
+const PITCH_SMOOTH = PITCH_PARAM !== 'off';
+const PITCH_SMOOTH_SECONDS = Number(PITCH_PARAM) > 0 ? Number(PITCH_PARAM) : .6;
+const PITCH_FAVOUR = .2;
+const CALIBRATION_STEPS = PITCH_SMOOTH ? PITCH_CALIBRATION_STEPS : PLAIN_STEPS;
 
 const element = id => document.getElementById(id);
 const text = (id, value) => {
@@ -378,6 +388,17 @@ function steadyRoll(rotation, dt) {
  return rotation.copy(steadyRotation);
 }
 function updatePitch(now, dt, rotation, tracked) {
+ if (PITCH_SMOOTH) {
+  // Held while the hand is not tracked; otherwise eased toward the stretched reading, never past level.
+  if (!calibration?.pitch || !tracked) return;
+  fingersNow.set(0, 1, 0).applyQuaternion(rotation);
+  const read = Math.min(90, truePitch(Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI, calibration.pitch));
+  // The whole range is available, but 0, 45 and 90 degrees are favoured (user: "favoring either extreme or -45"):
+  // near each of them the lean changes PITCH_FAVOUR times slower than the hand's, and faster in between.
+  const wanted = read - (1 - PITCH_FAVOUR) * 45 * Math.sin(2 * Math.PI * read / 45) / (2 * Math.PI);
+  pitchSmooth += (wanted - pitchSmooth) * (1 - Math.exp(-dt / PITCH_SMOOTH_SECONDS));
+  return;
+ }
  if (calibration?.pitch && tracked) {
   fingersNow.set(0, 1, 0).applyQuaternion(rotation);
   const reading = truePitch(Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI, calibration.pitch);
@@ -396,17 +417,17 @@ function updatePitch(now, dt, rotation, tracked) {
 // Off (user, 2026-12-02: "go back to the iteration before"): the hand's rotation is used as the tracker reads it.
 const PITCH_CORRECTION = false;
 function correctPitch(rotation) {
- if (!PITCH_CORRECTION || !calibration?.pitch) return rotation;
+ if (!(PITCH_CORRECTION || PITCH_SMOOTH) || !calibration?.pitch) return rotation;
  fingersNow.set(0, 1, 0).applyQuaternion(rotation);
  const measured = Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI;
  pitchAxis.crossVectors(straightDown, fingersNow);
  if (pitchAxis.lengthSq() < 1e-6) pitchAxis.set(1, 0, 0).applyQuaternion(rotation);  // fingers vertical: tip about the knuckle line
- pitchFix.setFromAxisAngle(pitchAxis.normalize(), ((PITCH_BINARY ? pitchSmooth : truePitch(measured, calibration.pitch)) - measured) * Math.PI / 180);
+ pitchFix.setFromAxisAngle(pitchAxis.normalize(), ((PITCH_BINARY || PITCH_SMOOTH ? pitchSmooth : truePitch(measured, calibration.pitch)) - measured) * Math.PI / 180);
  return rotation.premultiply(pitchFix);
 }
 // Bumped when the calibration's meaning changes, so an older saved one is not reused.
 const CALIBRATION_VERSION = 5;
-const CALIBRATION_KEY = 'panda-motion-calibration';
+const CALIBRATION_KEY = PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration';
 // What a calibration measures: the camera-to-workspace rotation, the hand's rest point, and how far the hand
 // reached from rest in each direction (metres). The gains are NOT stored: they are worked out from these and
 // the arm's range from wherever the current episode starts, so the hand's full reach is always the arm's full
@@ -451,7 +472,7 @@ function finishCalibration() {
  calibration = {rotation: result.rotation, rest: result.rest, hand: result.hand, pitch: result.pitch};
  const shown = value => value === null ? '—' : Math.round(value) + '°';
  pitchNote = ` Pitch readings: down ${shown(result.pitchRead.down)}, flat ${shown(result.pitchRead.flat)}, up ${shown(result.pitchRead.up)}` +
-  (result.pitch ? ' (mapped to 0°, 90°, 180°).' : ' — too close together to use; pitch is not corrected. Recalibrate.');
+  (result.pitch ? (result.pitch.up === null ? ' (mapped to 0° and 90°).' : ' (mapped to 0°, 90°, 180°).') : ' — too close together to use; pitch is not corrected. Recalibrate.');
  if (result.pitchRead.down === null) pitchNote = '';
  element('gain').value = 1;
  element('gain').dispatchEvent(new Event('input'));
@@ -464,7 +485,7 @@ element('calibrate').onclick = () => {
  if (calibrating) { calibrating = null; calibrationNote = 'Calibration cancelled.'; return; }
  pause();
  calibrationNote = '';
- calibrating = new MotionCalibration();
+ calibrating = new MotionCalibration(CALIBRATION_STEPS);
 };
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetScene').onclick = () => send({type: 'reset'});

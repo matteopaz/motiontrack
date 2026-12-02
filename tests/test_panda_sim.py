@@ -324,12 +324,33 @@ def test_gripper_tilt_is_capped(sim):
     np.testing.assert_allclose(sim.target_r, hand @ sim.hand_to_grip, atol=1e-9)
 
 
-def test_unpaired_episodes_start_tucked_back_and_do_not_move_on_enable():
+def test_benchmark_tasks_start_from_robosuites_pose_and_do_not_move_on_enable():
     sim = PandaSim('Square')
-    middle = PandaSim('Square', tucked=False)
-    assert sim.home_p[0] < middle.home_p[0] - .08 and sim.home_p[2] < middle.home_p[2] - .05
+    arm = sim.env.robots[0]._ref_joint_pos_indexes
+    # robosuite's own start joints, with its start-pose noise (0.02 rad a joint) on top.
+    assert sim.env.robot_configs[0]['initial_qpos'] is None
+    assert np.abs(sim.data.qpos[arm] - sim.env.robots[0].init_qpos).max() < .12
+    middle = sim.home_p.copy()
+    sim.set_target(sim.home_p, HAND_PALM_DOWN, True)
+    run(sim, 50)
+    assert np.linalg.norm(sim.eef()[0] - sim.home_p) < .02
+    # The tucked start is still there for a task marked with it (as bc/common.py match_start does for runs
+    # recorded from it): lower and further back.
+    sim.spec = {**sim.spec, 'tucked': True}
+    sim.reset()
+    assert np.abs(sim.data.qpos[arm] - panda_sim.START_QPOS).max() < .12
+    assert sim.home_p[0] < middle[0] - .08 and sim.home_p[2] < middle[2] - .05
     sim.set_target(sim.home_p, HAND_PALM_DOWN, True)
     run(sim, 50)
     assert np.linalg.norm(sim.eef()[0] - sim.home_p) < .02  # the reach limit near the base may nudge it out
     sim.env.close()
-    middle.env.close()
+
+
+def test_blocks_keeps_the_tucked_start_and_the_switch_turns_it_off(sim):
+    assert TASKS['Blocks']['tucked'] and not any(spec.get('tucked') for name, spec in TASKS.items() if name != 'Blocks')
+    tucked = PandaSim()
+    arm = tucked.env.robots[0]._ref_joint_pos_indexes
+    np.testing.assert_allclose(tucked.data.qpos[arm], panda_sim.START_QPOS, atol=1e-9)
+    sim.reset()  # the module's Blocks simulator was built with tucked=False
+    np.testing.assert_allclose(sim.data.qpos[arm], sim.env.robots[0].init_qpos, atol=1e-9)
+    tucked.env.close()

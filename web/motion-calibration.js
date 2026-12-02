@@ -19,6 +19,10 @@ export const ALL_CALIBRATION_STEPS = [
 ];
 // The pose steps are not asked for at present (user, 2026-12-02: back to the iteration before them).
 export const CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => !step.pose);
+// What the page asks for by default (user, 2026-12-02: "ask for a flat hand to measure gripper forward and hand
+// pointed down to measure gripper straight down"): the reaches, then those two poses. Nothing past level is asked
+// for or commanded. CALIBRATION_STEPS above is what ?pitch=off asks for.
+export const PITCH_CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => step.key !== 'poseUp');
 const POSE_READ_MS = 1800;  // time to read a pose prompt and get the hand there
 const POSE_SPREAD = Math.cos(12 * Math.PI / 180);  // fingers' direction steady within 12 degrees
 const POSE_CHANGE = Math.cos(20 * Math.PI / 180);  // and at least 20 degrees from the pose before
@@ -124,7 +128,9 @@ export class MotionCalibration {
   const read = key => this.poses[key] ? Math.acos(Math.max(-1, Math.min(1,
    -this.poses[key].clone().applyQuaternion(rotation).z))) * 180 / Math.PI : null;
   const pitch = {down: read('poseDown'), flat: read('poseFlat'), up: read('poseUp')};
-  const usable = pitch.down !== null && pitch.flat !== null && pitch.up !== null && pitch.flat - pitch.down >= POSE_GAP && pitch.up - pitch.flat >= POSE_GAP;
+  // The up pose is optional: without it nothing past level is mapped.
+  const usable = pitch.down !== null && pitch.flat !== null && pitch.flat - pitch.down >= POSE_GAP &&
+   (pitch.up === null || pitch.up - pitch.flat >= POSE_GAP);
   return {rotation, axisGain, axisGainBack: axisGain.clone(), originOffset: new Vector3(), rest: rest.clone(), hand,
    pitch: usable ? pitch : null, pitchRead: pitch};
  }
@@ -135,5 +141,6 @@ export class MotionCalibration {
 export function truePitch(measured, pitch) {
  if (!pitch) return measured;
  if (measured <= pitch.flat) return Math.max(0, 90 * (measured - pitch.down) / (pitch.flat - pitch.down));
+ if (pitch.up === null || pitch.up === undefined) return 90;
  return Math.min(180, 90 + 90 * (measured - pitch.flat) / (pitch.up - pitch.flat));
 }

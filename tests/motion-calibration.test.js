@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Vector3} from 'three';
-import {CALIBRATION_STEPS, MotionCalibration} from '../web/motion-calibration.js';
+import {CALIBRATION_STEPS, MotionCalibration, PITCH_CALIBRATION_STEPS, truePitch} from '../web/motion-calibration.js';
 
 // A phone standing to the operator's side: "forward" runs along the camera's y, "up" along its z.
 const axes = {x: new Vector3(0, 1, 0), y: new Vector3(-1, 0, 0), z: new Vector3(0, 0, 1)};
@@ -129,4 +129,16 @@ test('pose steps record the tracker pitch readings and truePitch stretches them'
  assert.equal(truePitch(40, result.pitch), 0);
  assert.equal(truePitch(170, result.pitch), 180);
  assert.equal(truePitch(77, null), 77);
+});
+
+test('with fingers-down and flat-hand readings only, the lean is stretched between them and held at level', () => {
+ assert.deepEqual(PITCH_CALIBRATION_STEPS.map(step => step.key).slice(-2), ['poseDown', 'poseFlat']);
+ const pitch = {down: 40, flat: 100, up: null};
+ assert.equal(truePitch(40, pitch), 0);
+ assert.equal(truePitch(20, pitch), 0);     // below the fingers-down reading: straight down
+ assert.equal(truePitch(70, pitch), 45);
+ assert.equal(truePitch(100, pitch), 90);
+ assert.equal(truePitch(150, pitch), 90);   // past the flat-hand reading: held at level
+ assert.equal(truePitch(130, {down: 40, flat: 100, up: 160}), 135);  // with an up reading it goes on
+ assert.equal(truePitch(77, null), 77);     // no calibration: as read
 });
