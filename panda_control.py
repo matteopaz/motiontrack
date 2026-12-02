@@ -11,8 +11,8 @@ from scipy.spatial.transform import Rotation
 
 
 class OurController:
-    # Gains and limits from control.Controller, except position_gain: 130 on the
-    # iiwa overshoots step targets by up to 18% on the Panda; 40 keeps it under 5%.
+    # Gains and limits carried over from the project's first (iiwa) controller, except position_gain: its 130
+    # overshoots step targets by up to 18% on the Panda; 40 keeps it under 5%.
     position_gain = 40.
     position_damping = .75
     position_feedforward = .9

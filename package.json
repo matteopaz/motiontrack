@@ -1,17 +1,21 @@
 {
   "name": "motiontrack",
   "version": "1.0.0",
-  "description": "Local MuJoCo webcam teleoperation lab",
-  "main": "index.js",
+  "description": "Hand-tracked teleoperation of a Panda arm in robosuite, and behaviour cloning on the recorded runs",
   "directories": {
     "test": "tests"
   },
   "scripts": {
     "start": ".venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000",
-    "stereo": ".venv/bin/uvicorn stereo_server:app --host 127.0.0.1 --port 8765",
-    "test": ".venv/bin/python -m pytest -q && node --test tests/*.test.js",
+    "stereo": "STEREO_TOKEN=$(cat .runtime/stereo-token) .venv/bin/uvicorn stereo_server:app --host 0.0.0.0 --port 8765 --log-level warning",
     "panda": ".venv-panda/bin/uvicorn panda_server:app --host 127.0.0.1 --port 8001",
-    "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py"
+    "test": ".venv/bin/python -m pytest -q tests/test_server.py tests/test_stereo_server.py && node --test tests/*.test.js",
+    "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py",
+    "test:bc": ".venv-bc/bin/python -m pytest -q bc/tests",
+    "bc:prepare": ".venv-bc/bin/python bc/prepare.py",
+    "bc:replay": ".venv-bc/bin/python bc/replay.py",
+    "bc:train": ".venv-bc/bin/python bc/train.py",
+    "bc:rollout": ".venv-bc/bin/python bc/rollout.py"
   },
   "keywords": [],
   "author": "",

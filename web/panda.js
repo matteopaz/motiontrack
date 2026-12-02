@@ -19,7 +19,6 @@ const text = (id, value) => {
 const receiver = 'http://127.0.0.1:8765';
 // One sim process per port; `?port=8002` lets several tasks stay open in separate tabs.
 const port = Number(new URLSearchParams(location.search).get('port')) || 8001;
-const HAND_PAGE = '__hand';
 let wantedTask = new URLSearchParams(location.search).get('task');
 const simulator = `ws://127.0.0.1:${port}/ws`;
 const preview = element('stereoFrame');
@@ -163,10 +162,8 @@ function build(buffer) {
   }
  } catch { /* no usable saved calibration */ }
  const select = element('task');
- // The last entry is not a robot task: it opens the Hand workspace page (floating hand and blocks).
- select.replaceChildren(...model.tasks.map(({name, label}) => new Option(label, name)),
-  new Option('Hand (no robot)', HAND_PAGE));
- // Arriving from the Hand page with ?task=Name: switch to that task once.
+ select.replaceChildren(...model.tasks.map(({name, label}) => new Option(label, name)));
+ // With ?task=Name in the address: switch to that task once.
  if (wantedTask && wantedTask !== model.task && model.tasks.some(({name}) => name === wantedTask)) {
   send({type: 'task', name: wantedTask});
  }
@@ -472,7 +469,6 @@ element('calibrate').onclick = () => {
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetScene').onclick = () => send({type: 'reset'});
 element('task').onchange = event => {
- if (event.target.value === HAND_PAGE) { location.href = '/hand?stereo=1'; return; }
  event.target.disabled = true;
  send({type: 'task', name: event.target.value});
  event.target.blur();

@@ -1,3 +1,0 @@
-[submodule "vendor/menagerie"]
-	path = vendor/menagerie
-	url = https://github.com/google-deepmind/mujoco_menagerie.git
