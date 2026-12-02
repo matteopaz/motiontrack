@@ -23,6 +23,12 @@ export const CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => !step.pose
 // pointed down to measure gripper straight down"): the reaches, then those two poses. Nothing past level is asked
 // for or commanded. CALIBRATION_STEPS above is what ?pitch=off asks for.
 export const PITCH_CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => step.key !== 'poseUp');
+// The default since 2026-12-02 (user: "fingers forward = down palm = gripper forward adjust the last 2
+// calibration accordingly"): the hand is held a quarter turn higher. A flat hand, fingers forward, is the gripper
+// straight down; palm to the camera, fingers up, is the gripper forward. The fingers-down pose is never needed.
+export const HAND_UP_CALIBRATION_STEPS = [...ALL_CALIBRATION_STEPS.filter(step => !step.pose),
+ {key: 'poseFlat', pose: true, prompt: 'Hold your hand flat, fingers pointing forward, and hold still. (Gripper down.)'},
+ {key: 'poseUp', pose: true, prompt: 'Show your palm to the camera, fingers pointing up, and hold still. (Gripper forward.)'}];
 const POSE_READ_MS = 1800;  // time to read a pose prompt and get the hand there
 const POSE_SPREAD = Math.cos(12 * Math.PI / 180);  // fingers' direction steady within 12 degrees
 const POSE_CHANGE = Math.cos(20 * Math.PI / 180);  // and at least 20 degrees from the pose before
@@ -127,7 +133,10 @@ export class MotionCalibration {
   // The tracker's reading, in degrees from straight down, of the fingers at the three poses.
   const read = key => this.poses[key] ? Math.acos(Math.max(-1, Math.min(1,
    -this.poses[key].clone().applyQuaternion(rotation).z))) * 180 / Math.PI : null;
-  const pitch = {down: read('poseDown'), flat: read('poseFlat'), up: read('poseUp')};
+  // In the hand-up test the two poses asked for stand for 0 and 90 degrees.
+  const handUp = !this.steps.some(step => step.key === 'poseDown') && this.steps.some(step => step.key === 'poseUp');
+  const pitch = handUp ? {down: read('poseFlat'), flat: read('poseUp'), up: null}
+   : {down: read('poseDown'), flat: read('poseFlat'), up: read('poseUp')};
   // The up pose is optional: without it nothing past level is mapped.
   const usable = pitch.down !== null && pitch.flat !== null && pitch.flat - pitch.down >= POSE_GAP &&
    (pitch.up === null || pitch.up - pitch.flat >= POSE_GAP);

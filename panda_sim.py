@@ -24,7 +24,9 @@ from panda_control import OurController
 
 # Images are stored top row first, as robomimic's datasets are.
 robosuite.macros.IMAGE_CONVENTION = 'opencv'
-RECORDINGS = pathlib.Path(__file__).resolve().parent / 'recordings' / 'panda'
+# Runs from 2026-12-02 midday on (robosuite start, pitch control) go to their own folder; the earlier ones
+# (low start: 41 Lift, 150 Can, 3 Square) stay in recordings/panda.
+RECORDINGS = pathlib.Path(__file__).resolve().parent / 'recordings' / 'panda-clean'
 # What the robomimic paper trains on: 84 px front and wrist views (Tool Hang: 240 px side and wrist views).
 CAMERAS = dict(names=('agentview', 'robot0_eye_in_hand'), size=84)
 # Low-dim observations saved per step, under robomimic's names.
@@ -495,7 +497,7 @@ class PandaSim:
             return len(file['data'])
 
     def save_run(self, source=''):
-        """Append the current run to recordings/panda/<task>.hdf5 in robomimic's layout. Returns its name."""
+        """Append the current run to recordings/panda-clean/<task>.hdf5 in robomimic's layout. Returns its name."""
         run = self.run
         if not self.scored or self.saved or not run['actions']:
             return None

@@ -9,7 +9,7 @@ import {
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
-import {CALIBRATION_STEPS as PLAIN_STEPS, PITCH_CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
+import {CALIBRATION_STEPS as PLAIN_STEPS, PITCH_CALIBRATION_STEPS, HAND_UP_CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
 // The default since 2026-12-02 (user: "can we try calibrating pitch? ... have a lot of smoothing between the
 // two", then "nice this is pretty good. save this to main"): calibration also asks for fingers down and a flat
 // hand, and the gripper's lean is the fingers' lean stretched between those two readings (0 to 90 degrees), eased
@@ -19,7 +19,11 @@ const PITCH_PARAM = new URLSearchParams(location.search).get('pitch');
 const PITCH_SMOOTH = PITCH_PARAM !== 'off';
 const PITCH_SMOOTH_SECONDS = Number(PITCH_PARAM) > 0 ? Number(PITCH_PARAM) : .6;
 const PITCH_FAVOUR = .2;
-const CALIBRATION_STEPS = PITCH_SMOOTH ? PITCH_CALIBRATION_STEPS : PLAIN_STEPS;
+// The hand is held a quarter turn higher (user, 2026-12-02, after trying it: "this is perfect by the way the hand up
+// make that main"): flat hand = gripper down, palm to the camera = gripper forward. See HAND_UP_CALIBRATION_STEPS.
+// ?hand=down gives the mapping before it (fingers down = gripper down), which keeps its own saved calibration.
+const HAND_UP = PITCH_SMOOTH && new URLSearchParams(location.search).get('hand') !== 'down';
+const CALIBRATION_STEPS = HAND_UP ? HAND_UP_CALIBRATION_STEPS : PITCH_SMOOTH ? PITCH_CALIBRATION_STEPS : PLAIN_STEPS;
 
 const element = id => document.getElementById(id);
 const text = (id, value) => {
@@ -263,7 +267,7 @@ function setInput(next) {
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
  preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
-  ? 'Press the space bar to close the gripper, and again to open it. Esc pauses.'
+  ? 'Space: close or open the gripper · E: enable control · R: reset · S: save run · Q: recalibrate · Esc: pause'
   : 'Move to aim. Click to close or open the gripper. Scroll up to lift. Q and E turn the gripper.');
  if (next === 'mouse') orbit.reset();
 }
@@ -373,6 +377,13 @@ const ROLL_SECONDS = .25;
 const steadyRotation = new Quaternion(), rollSwing = new Quaternion(), rollTwist = new Quaternion();
 const steadyFingers = new Vector3(), rollError = new Quaternion();
 let steadyStarted = false;
+// With the fingers pointing down the roll is eased more (user, 2026-12-02: "roll is very twitchy when hand is
+// pointing down can we do some smoothing there"): ROLL_DOWN_SECONDS at a lean of 0, ROLL_SECONDS from 45 degrees up.
+const ROLL_DOWN_SECONDS = Number(new URLSearchParams(location.search).get('rolldown')) || .8;
+function rollSeconds() {
+ if (!PITCH_SMOOTH || HAND_UP || !calibration?.pitch) return ROLL_SECONDS;  // hand up: the gripper is down with a flat hand, whose roll reads well
+ return ROLL_DOWN_SECONDS + (ROLL_SECONDS - ROLL_DOWN_SECONDS) * MathUtils.clamp(pitchSmooth / 45, 0, 1);
+}
 function steadyRoll(rotation, dt) {
  if (!steadyStarted) { steadyRotation.copy(rotation); steadyStarted = true; return rotation; }
  // Carry the smoothed hand over to the new fingers direction by the shortest turn (which adds no roll) ...
@@ -384,7 +395,7 @@ function steadyRoll(rotation, dt) {
  let angle = 2 * Math.atan2(rollError.x * fingersNow.x + rollError.y * fingersNow.y + rollError.z * fingersNow.z, rollError.w);
  if (angle > Math.PI) angle -= 2 * Math.PI;
  if (angle < -Math.PI) angle += 2 * Math.PI;
- steadyRotation.premultiply(rollTwist.setFromAxisAngle(fingersNow, angle * (1 - Math.exp(-dt / ROLL_SECONDS)))).normalize();
+ steadyRotation.premultiply(rollTwist.setFromAxisAngle(fingersNow, angle * (1 - Math.exp(-dt / rollSeconds())))).normalize();
  return rotation.copy(steadyRotation);
 }
 function updatePitch(now, dt, rotation, tracked) {
@@ -427,7 +438,7 @@ function correctPitch(rotation) {
 }
 // Bumped when the calibration's meaning changes, so an older saved one is not reused.
 const CALIBRATION_VERSION = 5;
-const CALIBRATION_KEY = PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration';
+const CALIBRATION_KEY = HAND_UP ? 'panda-motion-calibration-hand-up' : PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration';
 // What a calibration measures: the camera-to-workspace rotation, the hand's rest point, and how far the hand
 // reached from rest in each direction (metres). The gains are NOT stored: they are worked out from these and
 // the arm's range from wherever the current episode starts, so the hand's full reach is always the arm's full
@@ -518,6 +529,14 @@ window.addEventListener('keydown', event => {
   event.preventDefault();
   document.activeElement?.blur?.();
   motion.gripOpen = !motion.gripOpen;
+ }
+ // Keys for collecting demonstrations quickly (user, 2026-12-02): R resets the scene, S saves the run, and with the
+ // phone E enables control and Q recalibrates (with the mouse Q and E turn the gripper). Each presses its button,
+ // so a disabled button means the key does nothing. Not while typing in a field, and not with a modifier held.
+ const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target?.tagName);
+ if (!typing && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+  const button = {KeyR: 'resetScene', KeyS: 'saveRun', ...(input === 'phone' ? {KeyE: 'enable', KeyQ: 'calibrate'} : {})}[event.code];
+  if (button && !element(button).disabled) { document.activeElement?.blur?.(); element(button).click(); }
  }
  // The mouse has no wrist, so two keys turn the gripper about vertical.
  const turn = input === 'mouse' && !event.metaKey && !event.ctrlKey && {KeyQ: 1, KeyE: -1}[event.code];
