@@ -42,9 +42,14 @@ const receiver = `http://127.0.0.1:${RECEIVER_PORT}`;
 // camteleop_relay.py; &relay=<port> and &trackerport=<port> name other ports) where the viewer's MediaPipe and stereo
 // depth would give it. Calibration, mapping, keys and the arm are the same code; the saved calibration is its own.
 // SETUP.md, "Test: the cam-teleop tracker as the hand source". Without the parameter nothing here runs.
-const TRACKER = new URLSearchParams(location.search).get('tracker') === 'camteleop';
+// The default since 2026-12-02 night (user: "from this current setup with his tracker this is our main");
+// ?tracker=mediapipe gives our own tracker (MediaPipe and our stereo depth) with its own saved calibration.
+const TRACKER = new URLSearchParams(location.search).get('tracker') !== 'mediapipe';
 // Its poses are used until they are this old (user, 2026-12-02: "raise cutoff"); the default page keeps 180 ms.
 if (TRACKER) setFrameMaxAge(Number(new URLSearchParams(location.search).get('maxage')) || 280);
+// Whose hand rotation: the tracker's own matrix (the default on this tab; user, 2026-12-02), or with
+// &rotation=ours the one our code works out from its joints, as this tab did at first.
+const TRACKER_ROTATION = new URLSearchParams(location.search).get('rotation') === 'ours' ? 'joints' : 'tracker';
 const TRACKER_RELAY = `ws://127.0.0.1:${Number(new URLSearchParams(location.search).get('relay')) || 8768}/ws`;
 const TRACKER_PICTURE = `http://127.0.0.1:${Number(new URLSearchParams(location.search).get('trackerport')) || 8767}/camera.jpg`;
 let trackerAge = null, relayOpen = false;
@@ -59,7 +64,12 @@ const scene = new Scene();
 scene.up.set(0, 0, 1);
 scene.background = new Color(0x18232b);
 const renderer = new WebGLRenderer({antialias: true});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// On the tracker tab the scene is drawn at one pixel per CSS pixel and every other frame (user, 2026-12-02): the
+// tracker's hand model shares the GPU with this drawing, and last night the lighter drawing took its time per
+// frame from about 170 ms to 85-95. Poses are still sent on every frame. &draw=full draws as the normal tab does.
+const LIGHT_DRAWING = TRACKER && new URLSearchParams(location.search).get('draw') !== 'full';
+let drawnFrames = 0;
+renderer.setPixelRatio(LIGHT_DRAWING ? 1 : Math.min(devicePixelRatio, 2));
 renderer.outputColorSpace = SRGBColorSpace;
 renderer.toneMapping = AgXToneMapping;
 renderer.toneMappingExposure = 1.1;
@@ -354,7 +364,7 @@ function connectRelay() {
   if (input !== 'phone' || !motion) return;
   const packet = JSON.parse(event.data);
   if (!Number.isFinite(packet.received_age_ms)) return;  // no tracker, or it has no camera frames
-  const pose = poseFromPacket(packet);
+  const pose = poseFromPacket(packet, {rotationFrom: TRACKER_ROTATION});
   trackerAge = packet.age_ms;
   takeFrame({receivedAt: Date.now() - packet.received_age_ms, trackingStatus: packet.status, darkCamera: null},
    time => { if (pose) ingestPose(motion, pose, time); });
@@ -549,6 +559,14 @@ element('calibrate').onclick = () => {
  pause();
  calibrationNote = '';
  calibrating = new MotionCalibration(CALIBRATION_STEPS);
+};
+// Space bar or finger pinch for the gripper (user, 2026-12-02: "have a button to switch between finger pinch and
+// spacebar pinch"). It starts on the space bar every time the page loads.
+element('gripMode').onclick = event => {
+ if (!motion) return;
+ motion.gripGesture = motion.gripGesture === 'key' ? 'pinch' : 'key';
+ event.target.textContent = motion.gripGesture === 'key' ? 'Gripper: space bar' : 'Gripper: finger pinch';
+ event.target.blur();
 };
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetScene').onclick = () => send({type: 'reset'});
@@ -776,7 +794,7 @@ function draw(now) {
   targetDot.position.copy(target);
   targetRing.position.set(target.x, target.y, state.table_z + .001);
  }
- renderer.render(scene, camera);
+ if (!LIGHT_DRAWING || drawnFrames++ % 2 === 0) renderer.render(scene, camera);
  if (now - lastHud > 65) {
   updateHud(now, active);
   lastHud = now;

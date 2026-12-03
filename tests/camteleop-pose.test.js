@@ -95,3 +95,27 @@ test('our calibration and control run on the tracker poses', () => {
  // No pose for longer than the control's limit: the hand is no longer taken as tracked.
  assert.equal(control.ready(time + 181), false);
 });
+
+test('the tracker\'s own orientation gives the same hand as its joints, up to the palm\'s skew', async () => {
+ const {poseFromPacket, trackerRotation} = await import('../web/camteleop-pose.js');
+ const {Vector3} = await import('three');
+ // A flat right hand as the tracker's camera sees it (x right, y down, z forward, mm), knuckles not square to the wrist.
+ const joints = Array.from({length: 21}, () => [0, 0, 500]);
+ joints[0] = [0, 60, 500]; joints[5] = [-35, -20, 500]; joints[9] = [-12, -28, 500]; joints[13] = [10, -24, 500]; joints[17] = [30, -12, 500];
+ joints[4] = [-60, 10, 500]; joints[8] = [-40, -90, 500];
+ // Its orientation, built as its palm_axes does: x little-to-index, z = x cross forward, y = z cross x.
+ const v = i => new Vector3(...joints[i]);
+ const x = v(5).sub(v(17)).normalize();
+ const forward = v(5).add(v(9)).add(v(13)).add(v(17)).multiplyScalar(.25).sub(v(0));
+ const z = x.clone().cross(forward).normalize(), y = z.clone().cross(x);
+ const orientation = [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]];
+ const packet = {status: 'tracking', joints_mm: joints, palm_mm: [0, 0, 500], received_age_ms: 50, orientation};
+ const ours = poseFromPacket(packet).rotation, his = poseFromPacket(packet, {rotationFrom: 'tracker'}).rotation;
+ const apart = 2 * Math.acos(Math.min(1, Math.abs(ours.dot(his)))) * 180 / Math.PI;
+ assert.ok(apart > .1 && apart < 15, `the two differ by the skew only, ${apart.toFixed(1)} degrees`);
+ // Both put the palm normal the same way.
+ const normal = q => new Vector3(0, 0, 1).applyQuaternion(q);
+ assert.ok(normal(ours).dot(normal(his)) > .999);
+ assert.equal(trackerRotation([[1, 0, 0], [0, 1, 0]]), null);
+ assert.ok(poseFromPacket(packet).pinch > .76, 'an open hand reads as open');
+});

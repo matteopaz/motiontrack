@@ -73,6 +73,7 @@ def pose_packet(result, now):
     if not result.get('placement_method') or not pose.get('joints_mm') or not pose.get('palm_mm'):
         return dict(status='no_hand', **ages)
     return dict(status='tracking', joints_mm=pose['joints_mm'], palm_mm=pose['palm_mm'],
+                orientation=pose.get('orientation'), model_rotation=pose.get('model_rotation'),
                 confidence=(pose.get('confidence') or {}).get('position'), **ages)
 
 
