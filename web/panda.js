@@ -8,7 +8,8 @@ import {
  Vector3, WebGLRenderer,
 } from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import {FRAME_MAX_AGE_MS, palmDownRotation, StereoHandControl} from './stereo-hand-control.js';
+import {FRAME_MAX_AGE_MS, palmDownRotation, setFrameMaxAge, StereoHandControl} from './stereo-hand-control.js';
+import {ingestPose, poseFromPacket} from './camteleop-pose.js';
 import {CALIBRATION_STEPS as PLAIN_STEPS, PITCH_CALIBRATION_STEPS, HAND_UP_CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
 // The default since 2026-12-02 (user: "can we try calibrating pitch? ... have a lot of smoothing between the
 // two", then "nice this is pretty good. save this to main"): calibration also asks for fingers down and a flat
@@ -37,6 +38,16 @@ const text = (id, value) => {
 // better. keep that app"); ?receiver=8765 is the one our Stereo Bridge app posts to.
 const RECEIVER_PORT = Number(new URLSearchParams(location.search).get('receiver')) || 8775;
 const receiver = `http://127.0.0.1:${RECEIVER_PORT}`;
+// TEST PATH (2026-12-02): ?tracker=camteleop takes the hand's pose from the cam-teleop tracker (through
+// camteleop_relay.py; &relay=<port> and &trackerport=<port> name other ports) where the viewer's MediaPipe and stereo
+// depth would give it. Calibration, mapping, keys and the arm are the same code; the saved calibration is its own.
+// SETUP.md, "Test: the cam-teleop tracker as the hand source". Without the parameter nothing here runs.
+const TRACKER = new URLSearchParams(location.search).get('tracker') === 'camteleop';
+// Its poses are used until they are this old (user, 2026-12-02: "raise cutoff"); the default page keeps 180 ms.
+if (TRACKER) setFrameMaxAge(Number(new URLSearchParams(location.search).get('maxage')) || 280);
+const TRACKER_RELAY = `ws://127.0.0.1:${Number(new URLSearchParams(location.search).get('relay')) || 8768}/ws`;
+const TRACKER_PICTURE = `http://127.0.0.1:${Number(new URLSearchParams(location.search).get('trackerport')) || 8767}/camera.jpg`;
+let trackerAge = null, relayOpen = false;
 // One sim process per port; `?port=8002` lets several tasks stay open in separate tabs.
 const port = Number(new URLSearchParams(location.search).get('port')) || 8001;
 let wantedTask = new URLSearchParams(location.search).get('task');
@@ -271,7 +282,7 @@ function setInput(next) {
  for (const mode of ['phone', 'mouse'])
   element(mode + 'Mode').setAttribute('aria-pressed', String(next === mode));
  for (const id of ['previewPanel', 'gainControl', 'phoneActions']) element(id).hidden = next === 'mouse';
- preview.src = next === 'phone' ? receiver + '/stereo?embed=1' : 'about:blank';
+ preview.src = next === 'phone' && !TRACKER ? receiver + '/stereo?embed=1' : 'about:blank';
  text('controlsHint', next === 'phone'
   ? 'Space: close or open the gripper · E: enable control · R: reset · S: save run · Q: recalibrate · Esc: pause'
   : 'Move to aim. Click to close or open the gripper. Scroll up to lift. Q and E turn the gripper.');
@@ -310,17 +321,21 @@ renderer.domElement.addEventListener('wheel', event => {
 }, {passive: false});
 
 window.addEventListener('message', event => {
- if (input !== 'phone' || !motion || event.origin !== receiver || event.source !== preview.contentWindow ||
+ if (TRACKER || input !== 'phone' || !motion || event.origin !== receiver || event.source !== preview.contentWindow ||
      event.data?.type !== 'stereo-pose') return;
+ takeFrame(event.data, time => motion.ingest(event.data, time));
+});
+// One frame's worth of hand tracking: `frame` says when the Mac received the pictures and how tracking went;
+// ingest(time) gives the control the hand, measured at `time` on the page's clock.
+function takeFrame(frame, ingest) {
  const now = performance.now();
- const frame = event.data;
  const age = Date.now() - frame.receivedAt;
  if (!Number.isFinite(age) || age < 0 || age > 1000) return;
  lastFrame = now;
  feedStatus = frame.trackingStatus;
  darkCamera = frame.darkCamera;
  if (age > FRAME_MAX_AGE_MS) return;
- motion.ingest(frame, now - age);
+ ingest(now - age);
  frameTimes.push(now);
  if (calibrating && motion.positionAt(now)) {
   const sample = motion.position.latest;
@@ -330,7 +345,37 @@ window.addEventListener('message', event => {
       calibrating.push(sample.value, calibrating.lastTime = sample.time, fingers) &&
       calibrating.done) finishCalibration();
  }
-});
+}
+// TEST PATH: the cam-teleop tracker's poses, from the relay, take the same way in as the viewer's frames.
+function connectRelay() {
+ const ws = new WebSocket(TRACKER_RELAY);
+ ws.onopen = () => { relayOpen = true; };
+ ws.onmessage = event => {
+  if (input !== 'phone' || !motion) return;
+  const packet = JSON.parse(event.data);
+  if (!Number.isFinite(packet.received_age_ms)) return;  // no tracker, or it has no camera frames
+  const pose = poseFromPacket(packet);
+  trackerAge = packet.age_ms;
+  takeFrame({receivedAt: Date.now() - packet.received_age_ms, trackingStatus: packet.status, darkCamera: null},
+   time => { if (pose) ingestPose(motion, pose, time); });
+ };
+ ws.onclose = () => { relayOpen = false; setTimeout(connectRelay, 1000); };
+}
+if (TRACKER) {
+ connectRelay();
+ // The tracker's own picture of the wide lens with the hand it found drawn in, five times a second, mirrored as
+ // the viewer's is. It answers with nothing while it has no fresh frame; the last picture then stays.
+ const picture = document.createElement('canvas'), shot = new Image();
+ picture.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;background:#0b100c;transform:scaleX(-1)';
+ preview.replaceWith(picture);
+ shot.onload = () => {
+  picture.width = shot.naturalWidth; picture.height = shot.naturalHeight;
+  picture.getContext('2d').drawImage(shot, 0, 0);
+ };
+ setInterval(() => {
+  if (input === 'phone' && !document.hidden && !element('previewBody').hidden) shot.src = TRACKER_PICTURE + '?' + Date.now();
+ }, 200);
+}
 
 // Pausing stops the arm where it is and leaves the gripper as it was, so a
 // held block is not dropped.
@@ -445,7 +490,7 @@ function correctPitch(rotation) {
 // Bumped when the calibration's meaning changes, so an older saved one is not reused.
 const CALIBRATION_VERSION = 5;
 const CALIBRATION_KEY = (HAND_UP ? 'panda-motion-calibration-hand-up' : PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration') +
- (RECEIVER_PORT === 8765 ? '' : '-receiver-' + RECEIVER_PORT);  // test path: another camera source, another saved calibration
+ (TRACKER ? '-tracker-camteleop' : RECEIVER_PORT === 8765 ? '' : '-receiver-' + RECEIVER_PORT);  // test path: another camera source, another saved calibration
 // What a calibration measures: the camera-to-workspace rotation, the hand's rest point, and how far the hand
 // reached from rest in each direction (metres). The gains are NOT stored: they are worked out from these and
 // the arm's range from wherever the current episode starts, so the hand's full reach is always the arm's full
@@ -629,7 +674,7 @@ function updateHud(now, active) {
   : active ? (position.source === 'bridge' ? 'Following hand · depth held'
    : position.source === 'mono' ? 'Following hand · estimated depth' : 'Following hand')
   : 'Hand ready');
- text('handHint', !receiving ? 'Open Stereo Bridge on the iPhone.'
+ text('handHint', !receiving ? (!TRACKER ? 'Open Stereo Bridge on the iPhone.' : relayOpen ? 'Start the cam-teleop tracker and open CamTeleop on the iPhone.' : 'Start the relay: npm run camteleop:relay.')
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
   : !position ? 'Translation holds until stereo depth returns.'
@@ -640,7 +685,7 @@ function updateHud(now, active) {
  text('depth', position ? Math.round(-100 * position.value.x) + ' cm' +
   (position.source === 'bridge' ? ' held' : position.source === 'mono' ? ' estimated' : '') : 'Depth —');
  frameTimes = frameTimes.filter(time => now - time < 1000);
- text('fps', receiving ? frameTimes.length + ' fps' : '— fps');
+ text('fps', receiving ? frameTimes.length + ' fps' + (TRACKER && Number.isFinite(trackerAge) ? ' · ' + Math.round(trackerAge) + ' ms old' : '') : '— fps');
 }
 
 const setNames = {ph: 'Expert demo', mh: 'Mixed demo'};

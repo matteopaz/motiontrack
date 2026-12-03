@@ -5,7 +5,9 @@ import {palmOrientation} from './hand-orientation.js';
 import {palmCenter, rayAtLandmark} from './stereo-geometry.js';
 import {StereoHandEstimator} from './stereo-hand-estimator.js';
 
-export const FRAME_MAX_AGE_MS = 180;
+export let FRAME_MAX_AGE_MS = 180;
+// A slower hand source (the cam-teleop tracker test: a pose every 77 ms, 130 ms old on arrival) needs a longer limit.
+export function setFrameMaxAge(ms) { FRAME_MAX_AGE_MS = ms; }
 const DEPTH_BRIDGE_MS = 240;
 const POSITION_RATE = 1.7;
 const MAX_LEAD_MS = 10;
