@@ -568,6 +568,15 @@ element('gripMode').onclick = event => {
  event.target.textContent = motion.gripGesture === 'key' ? 'Gripper: space bar' : 'Gripper: finger pinch';
  event.target.blur();
 };
+// The Hand tracking menu (user, 2026-12-02): choosing the other tracker loads the page again with it. Each keeps
+// its own saved calibration. The page cannot start the programs behind them: see SETUP.md.
+element('tracker').value = TRACKER ? 'camteleop' : 'mediapipe';
+element('tracker').onchange = event => {
+ const address = new URL(location.href);
+ if (event.target.value === 'mediapipe') address.searchParams.set('tracker', 'mediapipe');
+ else address.searchParams.delete('tracker');
+ location.href = address.href;
+};
 element('resetView').onclick = () => { orbit.reset(); aimMouse(); };
 element('resetScene').onclick = () => send({type: 'reset'});
 element('task').onchange = event => {

@@ -11,6 +11,8 @@
     "panda": ".venv-panda/bin/uvicorn panda_server:app --host 127.0.0.1 --port 8001",
     "stereo:camteleop": ".venv/bin/uvicorn stereo_server:app --host 127.0.0.1 --port 8775 --log-level warning",
     "camteleop:camera": "../cam-teleop/.venv-track/bin/python camteleop_camera.py --receiver 8775",
+    "hand:camteleop": "pkill -f 'camteleop_camera.py' ; (cd ../cam-teleop && .venv-track/bin/python track.py --live --stereo classical --preview-port 8767 > /dev/null 2>&1 &) ; npm run camteleop:relay",
+    "hand:mediapipe": "pkill -f 'track.py --live' ; pkill -f 'uvicorn camteleop_relay:app' ; (npm run stereo:camteleop > /dev/null 2>&1 &) ; npm run camteleop:camera",
     "camteleop:relay": ".venv/bin/uvicorn camteleop_relay:app --host 127.0.0.1 --port 8768 --log-level warning",
     "test": ".venv/bin/python -m pytest -q tests/test_server.py tests/test_stereo_server.py tests/test_camteleop_camera.py tests/test_camteleop_relay.py && node --test tests/*.test.js",
     "test:panda": ".venv-panda/bin/python -m pytest -q tests/test_panda_sim.py",

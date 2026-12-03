@@ -37,6 +37,12 @@
    <label class="task">Task
     <select id="task" disabled></select>
    </label>
+   <label class="task" title="Which program finds the hand. The phone feeds one at a time: cam-teleop needs its tracker and the relay running, MediaPipe needs the camera adapter (SETUP.md).">Hand tracking
+    <select id="tracker">
+     <option value="camteleop">cam-teleop (WiLoR)</option>
+     <option value="mediapipe">MediaPipe</option>
+    </select>
+   </label>
    <p id="taskStatus" role="status"></p>
    <div id="benchmark" hidden>
     <div class="pair">
