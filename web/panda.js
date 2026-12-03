@@ -30,7 +30,13 @@ const text = (id, value) => {
  const node = element(id);
  if (node.textContent !== value) node.textContent = value;
 };
-const receiver = 'http://127.0.0.1:8765';
+// TEST PATH (2026-12-02): ?receiver=<port> takes the camera viewer from a second stereo_server.py, the one fed by
+// Matteo's CamTeleop phone app through camteleop_camera.py (SETUP.md, "Test: the CamTeleop phone app as the camera").
+// Only where the pictures come from differs; such a tab keeps its own saved calibration. Without it: port 8765.
+// The default since 2026-12-02 evening is 8775, the receiver fed by the CamTeleop phone app (user: "his app is
+// better. keep that app"); ?receiver=8765 is the one our Stereo Bridge app posts to.
+const RECEIVER_PORT = Number(new URLSearchParams(location.search).get('receiver')) || 8775;
+const receiver = `http://127.0.0.1:${RECEIVER_PORT}`;
 // One sim process per port; `?port=8002` lets several tasks stay open in separate tabs.
 const port = Number(new URLSearchParams(location.search).get('port')) || 8001;
 let wantedTask = new URLSearchParams(location.search).get('task');
@@ -438,7 +444,8 @@ function correctPitch(rotation) {
 }
 // Bumped when the calibration's meaning changes, so an older saved one is not reused.
 const CALIBRATION_VERSION = 5;
-const CALIBRATION_KEY = HAND_UP ? 'panda-motion-calibration-hand-up' : PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration';
+const CALIBRATION_KEY = (HAND_UP ? 'panda-motion-calibration-hand-up' : PITCH_SMOOTH ? 'panda-motion-calibration-pitch' : 'panda-motion-calibration') +
+ (RECEIVER_PORT === 8765 ? '' : '-receiver-' + RECEIVER_PORT);  // test path: another camera source, another saved calibration
 // What a calibration measures: the camera-to-workspace rotation, the hand's rest point, and how far the hand
 // reached from rest in each direction (metres). The gains are NOT stored: they are worked out from these and
 // the arm's range from wherever the current episode starts, so the hand's full reach is always the arm's full
@@ -655,7 +662,9 @@ function updateBenchmark() {
  if (demo) index.max = state.demos[demo.dataset] - 1;
  index.disabled = element('nextDemo').disabled = !demo;
  const run = state.run;
- element('saveRun').disabled = !run.steps || run.saved;
+ // Only a run that has succeeded can be saved (user, 2026-12-02): a save before success wrote the run cut off
+ // there, marked failed, and the run could not be saved again once it did succeed.
+ element('saveRun').disabled = !run.steps || run.saved || !state.success;
  text('saveRun', run.saved ? 'Saved' : 'Save run');
  text('runStatus', (demo ? 'Human: ' + demo.seconds.toFixed(1) + ' s · ' : '') + run.count + ' saved');
 }
