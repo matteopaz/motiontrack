@@ -8,6 +8,8 @@ robomimic behaviour-cloning policies on them. Matteo Paz and Nicolas Rios, MIT 6
 **[Paper (PDF)](GEEKBAR.pdf)** · **[Video](https://www.youtube.com/watch?v=HZC7PZOLNpg)** ·
 **[SETUP.md](SETUP.md)** (how it works, measurements)
 
+![The teleoperation page: task and tracker controls, the simulated Panda, and the iPhone preview](docs/interface.png)
+
 ## What you need
 
 A Mac with Xcode, an iPhone with two rear cameras, and a USB cable. Everything is in this repo.
