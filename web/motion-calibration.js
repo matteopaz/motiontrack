@@ -17,14 +17,12 @@ export const ALL_CALIBRATION_STEPS = [
  {key: 'poseFlat', pose: true, prompt: 'Hold your hand flat, fingers pointing forward, and hold still. (Gripper forward.)'},
  {key: 'poseUp', pose: true, prompt: 'Show your palm to the camera, fingers pointing up, and hold still. (Gripper up.)'},
 ];
-// The pose steps are not asked for at present (user, 2026-12-02: back to the iteration before them).
+// The pose steps are not asked for at present.
 export const CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => !step.pose);
-// What the page asks for by default (user, 2026-12-02: "ask for a flat hand to measure gripper forward and hand
-// pointed down to measure gripper straight down"): the reaches, then those two poses. Nothing past level is asked
+// What the page asks for by default: the reaches, then those two poses. Nothing past level is asked
 // for or commanded. CALIBRATION_STEPS above is what ?pitch=off asks for.
 export const PITCH_CALIBRATION_STEPS = ALL_CALIBRATION_STEPS.filter(step => step.key !== 'poseUp');
-// The default since 2026-12-02 (user: "fingers forward = down palm = gripper forward adjust the last 2
-// calibration accordingly"): the hand is held a quarter turn higher. A flat hand, fingers forward, is the gripper
+// The default since 2026-12-02: the hand is held a quarter turn higher. A flat hand, fingers forward, is the gripper
 // straight down; palm to the camera, fingers up, is the gripper forward. The fingers-down pose is never needed.
 export const HAND_UP_CALIBRATION_STEPS = [...ALL_CALIBRATION_STEPS.filter(step => !step.pose),
  {key: 'poseFlat', pose: true, prompt: 'Hold your hand flat, fingers pointing forward, and hold still. (Gripper down.)'},

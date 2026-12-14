@@ -11,8 +11,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {FRAME_MAX_AGE_MS, palmDownRotation, setFrameMaxAge, StereoHandControl} from './stereo-hand-control.js';
 import {ingestPose, poseFromPacket} from './camteleop-pose.js';
 import {CALIBRATION_STEPS as PLAIN_STEPS, PITCH_CALIBRATION_STEPS, HAND_UP_CALIBRATION_STEPS, MotionCalibration, truePitch} from './motion-calibration.js';
-// The default since 2026-12-02 (user: "can we try calibrating pitch? ... have a lot of smoothing between the
-// two", then "nice this is pretty good. save this to main"): calibration also asks for fingers down and a flat
+// The default since 2026-12-02: calibration also asks for fingers down and a flat
 // hand, and the gripper's lean is the fingers' lean stretched between those two readings (0 to 90 degrees), eased
 // with PITCH_SMOOTH_SECONDS. ?pitch=<seconds> in the address sets the easing; ?pitch=off gives the mapping before
 // it (the tracker's rotation as read, reaches only in the calibration), which keeps its own saved calibration.
@@ -20,8 +19,7 @@ const PITCH_PARAM = new URLSearchParams(location.search).get('pitch');
 const PITCH_SMOOTH = PITCH_PARAM !== 'off';
 const PITCH_SMOOTH_SECONDS = Number(PITCH_PARAM) > 0 ? Number(PITCH_PARAM) : .6;
 const PITCH_FAVOUR = .2;
-// The hand is held a quarter turn higher (user, 2026-12-02, after trying it: "this is perfect by the way the hand up
-// make that main"): flat hand = gripper down, palm to the camera = gripper forward. See HAND_UP_CALIBRATION_STEPS.
+// The hand is held a quarter turn higher: flat hand = gripper down, palm to the camera = gripper forward. See HAND_UP_CALIBRATION_STEPS.
 // ?hand=down gives the mapping before it (fingers down = gripper down), which keeps its own saved calibration.
 const HAND_UP = PITCH_SMOOTH && new URLSearchParams(location.search).get('hand') !== 'down';
 const CALIBRATION_STEPS = HAND_UP ? HAND_UP_CALIBRATION_STEPS : PITCH_SMOOTH ? PITCH_CALIBRATION_STEPS : PLAIN_STEPS;
@@ -31,23 +29,20 @@ const text = (id, value) => {
  const node = element(id);
  if (node.textContent !== value) node.textContent = value;
 };
-// TEST PATH (2026-12-02): ?receiver=<port> takes the camera viewer from a second stereo_server.py, the one fed by
-// Matteo's CamTeleop phone app through camteleop_camera.py (SETUP.md, "Test: the CamTeleop phone app as the camera").
-// Only where the pictures come from differs; such a tab keeps its own saved calibration. Without it: port 8765.
-// The default since 2026-12-02 evening is 8775, the receiver fed by the CamTeleop phone app (user: "his app is
-// better. keep that app"); ?receiver=8765 is the one our Stereo Bridge app posts to.
+// The MediaPipe path takes its camera viewer from stereo_server.py on port 8775, fed by the CamTeleop phone app
+// through camteleop_camera.py. ?receiver=<port> names another receiver; such a tab keeps its own saved calibration.
 const RECEIVER_PORT = Number(new URLSearchParams(location.search).get('receiver')) || 8775;
 const receiver = `http://127.0.0.1:${RECEIVER_PORT}`;
 // TEST PATH (2026-12-02): ?tracker=camteleop takes the hand's pose from the cam-teleop tracker (through
 // camteleop_relay.py; &relay=<port> and &trackerport=<port> name other ports) where the viewer's MediaPipe and stereo
 // depth would give it. Calibration, mapping, keys and the arm are the same code; the saved calibration is its own.
 // SETUP.md, "Test: the cam-teleop tracker as the hand source". Without the parameter nothing here runs.
-// The default since 2026-12-02 night (user: "from this current setup with his tracker this is our main");
+// The default since 2026-12-02 night;
 // ?tracker=mediapipe gives our own tracker (MediaPipe and our stereo depth) with its own saved calibration.
 const TRACKER = new URLSearchParams(location.search).get('tracker') !== 'mediapipe';
-// Its poses are used until they are this old (user, 2026-12-02: "raise cutoff"); the default page keeps 180 ms.
+// Its poses are used until they are this old; the default page keeps 180 ms.
 if (TRACKER) setFrameMaxAge(Number(new URLSearchParams(location.search).get('maxage')) || 280);
-// Whose hand rotation: the tracker's own matrix (the default on this tab; user, 2026-12-02), or with
+// Whose hand rotation: the tracker's own matrix (the default on this tab), or with
 // &rotation=ours the one our code works out from its joints, as this tab did at first.
 const TRACKER_ROTATION = new URLSearchParams(location.search).get('rotation') === 'ours' ? 'joints' : 'tracker';
 const TRACKER_RELAY = `ws://127.0.0.1:${Number(new URLSearchParams(location.search).get('relay')) || 8768}/ws`;
@@ -64,7 +59,7 @@ const scene = new Scene();
 scene.up.set(0, 0, 1);
 scene.background = new Color(0x18232b);
 const renderer = new WebGLRenderer({antialias: true});
-// On the tracker tab the scene is drawn at one pixel per CSS pixel and every other frame (user, 2026-12-02): the
+// On the tracker tab the scene is drawn at one pixel per CSS pixel and every other frame: the
 // tracker's hand model shares the GPU with this drawing, and last night the lighter drawing took its time per
 // frame from about 170 ms to 85-95. Poses are still sent on every frame. &draw=full draws as the normal tab does.
 const LIGHT_DRAWING = TRACKER && new URLSearchParams(location.search).get('draw') !== 'full';
@@ -188,12 +183,12 @@ function build(buffer) {
  orbit.update();
  orbit.saveState();
  motion = new StereoHandControl(home, element('gain').valueAsNumber);
- // The gripper is toggled with the space bar for now (user, 2026-12-01): the pinch opened and closed on its own
+ // The gripper is toggled with the space bar for now: the pinch opened and closed on its own
  // while the hand moved. 'pinch' brings the hand gesture back.
  motion.gripGesture = 'key';
  // As at 20:33 on 2026-11-30 ("the red dot tracking is perfect"): when stereo depth drops, hold the last depth 2 s.
  motion.depthHoldMs = 2000;
- // Hand filtering is the control's stock one (user, 2026-12-01 00:10: "go back to old perception"). The
+ // Hand filtering is the control's stock one. The
  // heavier smoothing, speed caps, line-of-sight correction and 2 s depth hold are options on the control, off.
  try {
   const saved = JSON.parse(localStorage.getItem(CALIBRATION_KEY));
@@ -421,25 +416,23 @@ const straightDown = new Vector3(0, 0, -1);
 // Turns a hand rotation (workspace frame) so its fingers sit at their true angle from straight down, using the
 // tracker's readings at the three calibration poses; the fingers stay in the same vertical plane, and the
 // hand's roll and heading are untouched.
-// Pitch is two-state (user, 2026-12-01 late): the gripper points straight down or level, forward, and moves
+// Pitch is two-state: the gripper points straight down or level, forward, and moves
 // smoothly between the two. Measured live with continuous pitch: the command jumped up to 50 degrees in a tick
 // and the arm could not follow. A flat hand pointing at the phone is the pose the tracker reads worst, so the
 // state does not rest on single readings there: it changes only on a steady reading (longer to go back down
 // than to go forward), there is a wide band in between where nothing changes, and it is held while the hand
 // is not tracked.
-// Off (user, 2026-12-02: "take away binary pitch the roll is weird now"): pitch follows the fingers continuously.
+// Off: pitch follows the fingers continuously.
 const PITCH_BINARY = false;
 const PITCH = {forwardAbove: 60, downBelow: 32, forwardMs: 150, downMs: 300, seconds: .22};
 let pitchForward = false, pitchSince = null, pitchSmooth = 0;
-// Roll (the hand's turn about its own fingers) is smoothed more than the rest (user, 2026-12-02: "filter roll a
-// bit, it is quite noisy"). The fingers' direction passes through untouched; only the turn about it is eased,
+// Roll (the hand's turn about its own fingers) is smoothed more than the rest. The fingers' direction passes through untouched; only the turn about it is eased,
 // with this time constant, so pitch, heading and position respond as before.
 const ROLL_SECONDS = .25;
 const steadyRotation = new Quaternion(), rollSwing = new Quaternion(), rollTwist = new Quaternion();
 const steadyFingers = new Vector3(), rollError = new Quaternion();
 let steadyStarted = false;
-// With the fingers pointing down the roll is eased more (user, 2026-12-02: "roll is very twitchy when hand is
-// pointing down can we do some smoothing there"): ROLL_DOWN_SECONDS at a lean of 0, ROLL_SECONDS from 45 degrees up.
+// With the fingers pointing down the roll is eased more: ROLL_DOWN_SECONDS at a lean of 0, ROLL_SECONDS from 45 degrees up.
 const ROLL_DOWN_SECONDS = Number(new URLSearchParams(location.search).get('rolldown')) || .8;
 function rollSeconds() {
  if (!PITCH_SMOOTH || HAND_UP || !calibration?.pitch) return ROLL_SECONDS;  // hand up: the gripper is down with a flat hand, whose roll reads well
@@ -465,7 +458,7 @@ function updatePitch(now, dt, rotation, tracked) {
   if (!calibration?.pitch || !tracked) return;
   fingersNow.set(0, 1, 0).applyQuaternion(rotation);
   const read = Math.min(90, truePitch(Math.acos(MathUtils.clamp(-fingersNow.z, -1, 1)) * 180 / Math.PI, calibration.pitch));
-  // The whole range is available, but 0, 45 and 90 degrees are favoured (user: "favoring either extreme or -45"):
+  // The whole range is available, but 0, 45 and 90 degrees are favoured:
   // near each of them the lean changes PITCH_FAVOUR times slower than the hand's, and faster in between.
   const wanted = read - (1 - PITCH_FAVOUR) * 45 * Math.sin(2 * Math.PI * read / 45) / (2 * Math.PI);
   pitchSmooth += (wanted - pitchSmooth) * (1 - Math.exp(-dt / PITCH_SMOOTH_SECONDS));
@@ -486,7 +479,7 @@ function updatePitch(now, dt, rotation, tracked) {
  } else pitchSince = null;
  pitchSmooth += ((pitchForward ? 90 : 0) - pitchSmooth) * (1 - Math.exp(-dt / PITCH.seconds));
 }
-// Off (user, 2026-12-02: "go back to the iteration before"): the hand's rotation is used as the tracker reads it.
+// Off: the hand's rotation is used as the tracker reads it.
 const PITCH_CORRECTION = false;
 function correctPitch(rotation) {
  if (!(PITCH_CORRECTION || PITCH_SMOOTH) || !calibration?.pitch) return rotation;
@@ -560,15 +553,14 @@ element('calibrate').onclick = () => {
  calibrationNote = '';
  calibrating = new MotionCalibration(CALIBRATION_STEPS);
 };
-// Space bar or finger pinch for the gripper (user, 2026-12-02: "have a button to switch between finger pinch and
-// spacebar pinch"). It starts on the space bar every time the page loads.
+// Space bar or finger pinch for the gripper. It starts on the space bar every time the page loads.
 element('gripMode').onclick = event => {
  if (!motion) return;
  motion.gripGesture = motion.gripGesture === 'key' ? 'pinch' : 'key';
  event.target.textContent = motion.gripGesture === 'key' ? 'Gripper: space bar' : 'Gripper: finger pinch';
  event.target.blur();
 };
-// The Hand tracking menu (user, 2026-12-02): choosing the other tracker loads the page again with it. Each keeps
+// The Hand tracking menu: choosing the other tracker loads the page again with it. Each keeps
 // its own saved calibration. The page cannot start the programs behind them: see SETUP.md.
 element('tracker').value = TRACKER ? 'camteleop' : 'mediapipe';
 element('tracker').onchange = event => {
@@ -609,7 +601,7 @@ window.addEventListener('keydown', event => {
   document.activeElement?.blur?.();
   motion.gripOpen = !motion.gripOpen;
  }
- // Keys for collecting demonstrations quickly (user, 2026-12-02): R resets the scene, S saves the run, and with the
+ // Keys for collecting demonstrations quickly: R resets the scene, S saves the run, and with the
  // phone E enables control and Q recalibrates (with the mouse Q and E turn the gripper). Each presses its button,
  // so a disabled button means the key does nothing. Not while typing in a field, and not with a modifier held.
  const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target?.tagName);
@@ -626,7 +618,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) pause
 // true: gripper locked pointing down, spin only (the default in NVIDIA Isaac Lab's hand teleop, and what most
 // working bare-hand projects do). false: the gripper takes the hand's full orientation.
 const GRIPPER_DOWN = false;
-// The gripper points where the hand's fingers point (user, 2026-12-01 evening): the hand's +y (along the fingers)
+// The gripper points where the hand's fingers point: the hand's +y (along the fingers)
 // becomes the gripper's pointing axis; the knuckle line stays the gripper's x. Fingers down = gripper down.
 const fingersToGrip = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -Math.PI / 2);
 const gripToFingers = fingersToGrip.clone().invert();
@@ -701,7 +693,7 @@ function updateHud(now, active) {
   : active ? (position.source === 'bridge' ? 'Following hand · depth held'
    : position.source === 'mono' ? 'Following hand · estimated depth' : 'Following hand')
   : 'Hand ready');
- text('handHint', !receiving ? (!TRACKER ? 'Open Stereo Bridge on the iPhone.' : relayOpen ? 'Start the cam-teleop tracker and open CamTeleop on the iPhone.' : 'Start the relay: npm run camteleop:relay.')
+ text('handHint', !receiving ? (!TRACKER ? 'Start npm run hand:mediapipe and open CamTeleop on the iPhone.' : relayOpen ? 'Start the cam-teleop tracker and open CamTeleop on the iPhone.' : 'Start the relay: npm run camteleop:relay.')
   : darkCamera && !position ? 'Check that both rear lenses are uncovered and well lit.'
   : !orientation ? 'Show one hand to both rear cameras.'
   : !position ? 'Translation holds until stereo depth returns.'
@@ -734,7 +726,7 @@ function updateBenchmark() {
  if (demo) index.max = state.demos[demo.dataset] - 1;
  index.disabled = element('nextDemo').disabled = !demo;
  const run = state.run;
- // Only a run that has succeeded can be saved (user, 2026-12-02): a save before success wrote the run cut off
+ // Only a run that has succeeded can be saved: a save before success wrote the run cut off
  // there, marked failed, and the run could not be saved again once it did succeed.
  element('saveRun').disabled = !run.steps || run.saved || !state.success;
  text('saveRun', run.saved ? 'Saved' : 'Save run');
@@ -814,4 +806,9 @@ function draw(now) {
 connect();
 requestAnimationFrame(draw);
 
-element('refocus').addEventListener('click', () => fetch(`${receiver}/api/stereo/refocus`, {method: 'POST', mode: 'no-cors'}));
+element('refocus').addEventListener('click', async event => {
+ // The phone app focuses once on the centre of its picture and then holds that focus (server.py, /api/refocus).
+ const response = await fetch('/api/refocus', {method: 'POST'}).catch(() => null);
+ event.target.textContent = response?.ok ? 'Refocused' : 'Refocus failed';
+ setTimeout(() => { event.target.textContent = 'Refocus'; }, 1500);
+});

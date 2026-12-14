@@ -190,7 +190,7 @@ class PandaSim:
         # is written straight to the joints every tick, with no arm dynamics and no speed limits.
         self.instant = os.environ.get('PANDA_INSTANT') == '1'
         # controller: 'ours' (panda_control.py, 50 Hz) or 'robomimic' (robosuite's OSC_POSE, 20 Hz), for the
-        # benchmark tasks. Default from PANDA_CONTROLLER, else ours (user decision 2026-11-30).
+        # benchmark tasks. Default from PANDA_CONTROLLER, else ours.
         self.choice = controller or os.environ.get('PANDA_CONTROLLER', 'ours')
         assert self.choice in ('ours', 'robomimic')
         # images: also render the benchmark's camera views each step and save them. Off: the comparison is state only.
@@ -260,7 +260,7 @@ class PandaSim:
         self.data = self.env.sim.data._data
         self.site = self.env.robots[0].eef_site_id['right']
         self.home_p, self.home_r = self.eef()
-        # Hand rotation -> gripper rotation is the identity (user requirement 2026-11-30): the hand's frame IS the
+        # Hand rotation -> gripper rotation is the identity: the hand's frame IS the
         # gripper's. Hand frame: +z out of the palm, +y along the fingers, +x = y cross z, which points to the
         # operator's left with the palm down. Gripper frame: +z along its fingers (the approach direction), and
         # with the gripper straight down in its usual spin +x is world +y (left) and +y is world +x (forward).

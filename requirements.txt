@@ -1,4 +1,4 @@
-# .venv: the page server (server.py) and the phone receiver (stereo_server.py), with their tests.
+# .venv: the page server (server.py), the tracker relay and the receiver (stereo_server.py), with their tests.
 fastapi==0.162.0
 uvicorn[standard]==0.54.0
 pytest==9.2.0

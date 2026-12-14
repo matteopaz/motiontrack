@@ -20,3 +20,7 @@ data/
 
 # behaviour-cloning training sets, checkpoints and rollout results
 bc/out/
+
+# the tracker's environment (cam-teleop/.venv-track) and local working notes
+.venv-track
+AGENTS.md

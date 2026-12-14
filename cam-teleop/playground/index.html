@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#151c20">
+  <link rel="icon" href="data:,">
+  <title>CamTeleop</title>
+  <link rel="stylesheet" href="/playground/console.css">
+  <script type="importmap">{"imports":{"three":"/playground/three.module.js"}}</script>
+</head>
+<body>
+  <main>
+    <section id="hand-panel" role="tabpanel" aria-labelledby="hand-tab">
+      <canvas aria-label="Three-dimensional view of your fitted right hand"></canvas>
+    </section>
+    <section id="arm-panel" role="tabpanel" aria-labelledby="arm-tab" hidden>
+      <canvas aria-label="Simulated Franka Panda with four movable blocks on a table"></canvas>
+    </section>
+    <div id="notice" role="status"><h2 id="message">Opening hand view…</h2><p id="detail"></p></div>
+  </main>
+  <header>
+    <div class="workspace-nav">
+      <h1><span class="mark" aria-hidden="true"></span>CamTeleop</h1>
+      <div role="tablist" aria-label="Workspace view">
+        <button type="button" role="tab" id="hand-tab" aria-controls="hand-panel" aria-selected="true">Hand</button>
+        <button type="button" role="tab" id="arm-tab" aria-controls="arm-panel" aria-selected="false" tabindex="-1">Robot arm</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <details id="tuning">
+        <summary>Tuning</summary>
+        <div class="menu">
+          <div class="section-head"><h2>Hand filter</h2><button type="button" id="filter-defaults" disabled>Reset</button></div>
+          <label><input type="checkbox" id="filter-enabled" disabled> Filter hand pose</label>
+          <fieldset id="filter-parameters" disabled aria-label="One Euro filter parameters">
+            <label class="range" for="min_cutoff">Minimum cutoff <output id="cutoff-value" for="min_cutoff"></output></label>
+            <input id="min_cutoff" type="range">
+            <label class="range" for="beta">Speed response <output id="beta-value" for="beta"></output></label>
+            <input id="beta" type="range">
+          </fieldset>
+          <div id="filter-error" role="status"></div>
+          <fieldset><legend>Display</legend>
+            <label><input type="checkbox" id="disparity"> Show stereo disparity</label>
+          </fieldset>
+          <section id="arm-controls" hidden></section>
+        </div>
+      </details>
+      <button type="button" id="calibrate" aria-keyshortcuts="c" title="Start workspace calibration (C)">Calibrate <kbd>C</kbd></button>
+      <button type="button" id="leave-calibration" aria-keyshortcuts="Escape" hidden>Back to workspace <kbd>Esc</kbd></button>
+    </div>
+  </header>
+  <aside aria-label="Tracking monitor">
+    <figure>
+      <img id="feed" alt="Mirrored wide camera with detected and fitted hand skeletons" hidden>
+      <span id="waiting">Waiting for camera</span>
+      <figcaption><span class="camera-name">Wide camera</span><span id="depth" title="Palm depth from the wide camera"></span></figcaption>
+    </figure>
+    <section class="terminal" aria-label="Live diagnostics">
+      <p id="calibration-result" role="status" hidden></p>
+      <dl>
+        <dt title="Stereo pairs received and decoded in the last second">Camera FPS</dt><dd id="camera-fps">—</dd>
+        <dt title="Fresh fitted pose targets published for control in the last second">Fit control rate</dt><dd id="control-rate">—</dd>
+        <dt title="Mean 3D distance from fitted surface samples to their stereo observations in this frame">Avg fit error</dt><dd id="fit">—</dd>
+        <dt title="Phone to Mac clock probe round trip">USB round trip</dt><dd id="rtt">—</dd>
+        <dt title="Elapsed time from camera capture to completion of pose estimation">Capture → pose</dt><dd id="latency">—</dd>
+        <dt title="Elevation of the wide camera above the workspace horizontal">Camera pitch</dt><dd id="pitch">—</dd>
+      </dl>
+      <p id="warning" role="status" hidden></p>
+    </section>
+    <div id="workspace-control" title="Workspace travel per meter of hand travel, equal on all three axes">
+      <label class="range" for="workspaceGain">Hand position gain <output for="workspaceGain"></output></label>
+      <input type="range" id="workspaceGain">
+    </div>
+    <section id="arm-tools" aria-label="Arm and tabletop controls" hidden>
+      <div class="table-tools"><div>
+        <button type="button" id="gripper" aria-keyshortcuts="Space G" disabled>Close gripper</button>
+        <button type="button" id="reset-blocks" disabled>Reset blocks</button>
+      </div><p>Drag a block to lift it. Release to drop.</p></div>
+    </section>
+    <section id="guide" aria-label="Calibration guidance" hidden>
+      <div class="section-head"><h2 id="step"></h2><span id="step-count"></span></div>
+      <p id="instruction"></p><p id="readings"></p><button type="button" id="capture" aria-keyshortcuts="Space">Capture pose <kbd>Space</kbd></button>
+      <p id="retry" role="status" hidden></p>
+    </section>
+  </aside>
+  <footer>
+    <span id="status" role="status">Starting renderer</span><span id="metrics"></span><span id="profile-tools"></span>
+    <button type="button" id="reset" title="Restore the home viewpoint">Reset view</button>
+  </footer>
+  <script type="module" src="/playground/monitor.js"></script>
+</body>
+</html>

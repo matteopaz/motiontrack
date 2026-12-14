@@ -1,0 +1,11 @@
+<aside>
+  <h2>Franka Emika Panda</h2>
+  <div class="actions"><label>Target <select id="source"><option value="hand">Tracked hand</option><option value="reach">Test reach</option></select></label><button id="recenter" aria-keyshortcuts="R" title="Servo the arm to its home joint angles (R)">Recenter (R)</button><button id="reset-arm">Reset arm</button></div>
+  <p id="hint">Move your palm to move the target. Drag the view to orbit.</p>
+  <fieldset><legend>Differential IK</legend>
+    <label><input id="strict" type="checkbox" checked> Prioritize tracking</label>
+    <p>Use spare joint motion to improve posture. Switch off to trade tracking accuracy for manipulability.</p>
+  </fieldset>
+  <div id="sliders"></div>
+  <button id="defaults">Reset tuning</button>
+</aside>

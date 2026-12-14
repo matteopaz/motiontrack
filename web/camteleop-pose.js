@@ -17,7 +17,7 @@ const triple = value => value?.length === 3 && value.every(Number.isFinite);
  * fingers, z out of the palm), and the position is turned by the same cameraToRobot (x toward the camera, y to
  * the picture's right, z up), in metres. The tracker follows right hands only.
  */
-// The tracker's own hand rotation (user, 2026-12-02: "lets use his orientation matrix and model rotation"). Its
+// The tracker's own hand rotation. Its
 // `orientation` has as columns the little-to-index line, the wrist-to-knuckles direction made square to it, and
 // their cross product, in its camera's frame: the same three axes as ours (knuckle line, fingers, out of the
 // palm), so only the camera-to-page turn is applied. `model_rotation` is the turn that took the hand model's

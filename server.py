@@ -5,9 +5,10 @@
 The page must come from port 8000: the phone viewer it embeds posts hand poses to that origin only, and the
 simulator (panda_server.py) accepts a page from that origin only.
 """
+import sys
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -23,6 +24,19 @@ async def revalidate_frontend(request, call_next):
     if not path.startswith('/deps/') and path.endswith(('.js', '.css', '.html')):
         response.headers['Cache-Control'] = 'no-cache'
     return response
+
+
+@app.post('/api/refocus', status_code=204)
+def refocus():
+    """The page's Refocus button: the CamTeleop app focuses once on the centre of its picture and holds it."""
+    sys.path.insert(0, str(ROOT / 'cam-teleop'))
+    import receive  # the phone app's own USB reader
+    try:
+        done = receive.refocus()
+    except (OSError, EOFError, ValueError) as error:
+        raise HTTPException(503, str(error))
+    if not done:
+        raise HTTPException(503, 'The phone could not refocus.')
 
 
 @app.get('/', include_in_schema=False)

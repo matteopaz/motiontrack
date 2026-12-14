@@ -39,7 +39,7 @@ def test_a_1080p_pair_is_described_as_stereo_bridge_would():
 
 
 def test_a_1280_capture_is_left_at_its_own_resolution():
-    # What Stereo Bridge itself does with its 1280 x 720 frames (ios/StereoBridge.swift, encode).
+    # What Stereo Bridge itself does with its 1280 x 720 frames (encode in ios/StereoBridge.swift at the tag demo-setup-2026-12-02).
     assert layout(1280, 720, False) == (832 / 1280, 468 / 720, (0, 0), (832, 468))
     assert layout(1280, 720, True) == (1., 1., (224, 126), (832, 468))
     view = pair(width=1280, height=720, ultrawide_fx=498.)['views'][1]

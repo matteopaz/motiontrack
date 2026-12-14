@@ -1,12 +1,13 @@
-"""TEST PATH (2026-12-02): camera frames from Matteo's CamTeleop phone app into our own viewer.
+"""Camera frames from the CamTeleop phone app into our own viewer (the MediaPipe path).
 
-Only the phone app is swapped. CamTeleop (github.com/matteopaz/cam-teleop, `main.m`) sends pairs of H.264 frames
+CamTeleop (`cam-teleop/main.m`) sends pairs of H.264 frames
 from the wide and ultrawide lenses at capture resolution over the USB cable. This reads them, turns every pair
-into the packet our own app, Stereo Bridge, sends (two JPEGs and one JSON header: `ios/StereoBridge.swift`),
+into the packet our earlier app, Stereo Bridge, sent (two JPEGs and one JSON header; that app is in git history,
+tag `demo-setup-2026-12-02`, `ios/StereoBridge.swift`), which is the format the viewer reads,
 and posts it to a second copy of our receiver. The viewer, MediaPipe, our stereo depth and everything after
 them are the ones the default page uses, unchanged.
 
-It runs in cam-teleop's Python environment, which has the video decoder; nothing in that repo is changed:
+It runs in the tracker's Python environment (`cam-teleop/.venv-track`), which has the video decoder:
 
     npm run stereo:camteleop      # a second stereo_server.py, 127.0.0.1:8775
     npm run camteleop:camera      # this file
@@ -22,9 +23,9 @@ import time
 import uuid
 from pathlib import Path
 
-CAMTELEOP = Path(os.environ.get('CAMTELEOP_DIR', Path(__file__).resolve().parent.parent / 'cam-teleop'))
-# What Stereo Bridge sends, so that the viewer is given the same picture sizes and focal lengths by both apps:
-# it captures about 1280 pixels across, shrinks the wide lens to 832 and cuts the ultrawide's centre 832 out at
+CAMTELEOP = Path(os.environ.get('CAMTELEOP_DIR', Path(__file__).resolve().parent / 'cam-teleop'))
+# What Stereo Bridge sent, so that the viewer is given the picture sizes and focal lengths it was tuned on:
+# it captured about 1280 pixels across, shrinks the wide lens to 832 and cuts the ultrawide's centre 832 out at
 # capture resolution, as JPEG at quality 0.86.
 CAPTURE_WIDTH = 1280
 JPEG_WIDTH = 832
