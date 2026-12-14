@@ -1,4 +1,5 @@
-# 6.4210 Final Project - Matteo Paz (perception) & Nico Rios (control, bc)
+# 6.4210 Final Project
+## Matteo Paz (perception) & Nico Rios (control, bc)
 
 Teleoperate a Franka Panda in robosuite with one hand in front of a dual-camera iPhone, save the runs, and train
 robomimic behaviour-cloning policies on them. Matteo Paz and Nicolas Rios, MIT 6.4210, Fall 2026.
