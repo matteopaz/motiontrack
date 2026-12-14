@@ -56,10 +56,19 @@ class OurController:
         q, dq_now = d.qpos[self.qpos], d.qvel[self.dofs]
         command = np.zeros(len(self.dofs))
         if following:
+            # --- 1. Where the gripper is and how it is moving ------------------------------------------------
+            #   J(q): 6x7 Jacobian of the grip point,  [v; w] = J q'
+            #   v^ <- v^ + 0.4 (J_p q' - v^)           low-passed linear velocity of the gripper
             mujoco.mj_jacSite(m, d, self.jacobian[:3], self.jacobian[3:], self.site)
             J = self.jacobian[:, self.dofs]
             twist_now = J @ dq_now
             self.tcp_velocity += .4 * (twist_now[:3] - self.tcp_velocity)
+            # --- 2. Task-space law: the gripper velocity we want ---------------------------------------------
+            #   e = p* - p
+            #   v = Kp e + Ki z - Kd v^ + Kff v*         Kp = 40 /s, Ki = 0.25, Kd = 0.75, Kff = 0.9
+            #       |v_i| <= 0.9 m/s per axis
+            #   w = Kr log(R* R^T) - 0.2 w_now           Kr = 58 /s; log() is the rotation error as axis x angle
+            #       |w| <= 5 rad/s
             error = target_p - d.site_xpos[self.site]
             velocity = (self.position_gain * error + .25 * self.integral
                         - self.position_damping * self.tcp_velocity + self.position_feedforward * target_velocity)
@@ -70,20 +79,33 @@ class OurController:
             speed = np.linalg.norm(turn)
             if speed > self.max_turn:
                 turn *= self.max_turn / speed
+            # --- 3. Differential inverse kinematics: joint speeds that give that velocity --------------------
+            #   minimise over q':  |J q' - [v; w]|^2 + lambda^2 q'^T W q'
+            #   J# = W^-1 J^T (J W^-1 J^T + lambda^2 I)^-1      W = diag(1,1,1,1,1,1,0.05), lambda = 0.05
+            #   q'_cmd = J# [v; w]
             # Damped least squares weighted by joint cost: of all joint motions that produce the requested
             # gripper motion, take the cheapest, i.e. the nearest joint angles with the wrist joint favoured.
             weighted = J.T / self.joint_cost[:, None]
             inverse = weighted @ np.linalg.inv(J @ weighted + self.ik_damping ** 2 * np.eye(6))
             command = inverse @ np.r_[velocity, turn]
+            # --- 4. Null space: the one spare degree of freedom ----------------------------------------------
+            #   s = 2 (q0 - q) on joints 1..6  +  4 max(q_low + 0.35 - q, 0) - 4 max(q - q_high + 0.35, 0)
+            #   q'_cmd <- q'_cmd + (I - J# J) s          (I - J# J) projects s onto motions that leave [v; w] alone
             # The spare degree of freedom (motion that leaves the gripper still) holds the reset posture of
             # the first six joints and steers away from joint limits.
             spare = self.posture_gain * (self.posture - q)
             spare[-1] = 0
             spare += 4. * (np.maximum(self.lower + self.limit_margin - q, 0) - np.maximum(q - self.upper + self.limit_margin, 0))
             command += (np.eye(len(self.dofs)) - inverse @ J) @ spare
+            # --- 5. Joint speed limits ----------------------------------------------------------------------
+            #   k = max_i |q'_cmd,i| / q'_max,i ;  if k > 1:  q'_cmd <- q'_cmd / k
             fastest = (np.abs(command) / self.max_joint_speed).max()
             if fastest > 1:
                 command /= fastest  # scaled as a whole, so the gripper keeps its direction of motion
+            # --- 6. Joint position limits: solve again without a blocked joint, position first ---------------
+            #   blocked_i: within 0.05 rad of a limit and commanded into it.  With F the free joints:
+            #   q'_F = Jp#_F v + N1 (Jo_F N1)# (w - Jo_F Jp#_F v) + N2 s_F
+            #   N1 = I - Jp#_F Jp_F,  N2 = N1 (I - (Jo_F N1)# Jo_F N1)     (position_first below)
             # A joint on its stop cannot take part. Solving as if it could and then zeroing it stalls the whole
             # arm (measured 2026-12-01: wrist joint 6 on its stop with a leaned gripper held the gripper 32 cm
             # below a rising target). So solve again with only the free joints, position first: the gripper goes
@@ -97,11 +119,17 @@ class OurController:
             # Brake into joint limits instead of pushing against them.
             command[(q - self.lower < .05) & (command < 0)] = 0
             command[(self.upper - q < .05) & (command > 0)] = 0
+            # --- 7. Integral of the position error, with anti-windup -----------------------------------------
+            #   z' = e - 2 z          while the gripper speed asked for is being delivered (within 3.5 cm/s)
+            #   z' = -12 z            otherwise, so z drains instead of winding up against a limit
             # Integrate only while the requested speed is attainable.
             limited = np.abs(requested - (J @ command)[:3]) > .035
             self.integral += dt * np.where(limited, -12. * self.integral, error - 2. * self.integral)
         else:
             self.reset()
+        # --- 8. Joint velocity servo with gravity compensation: the motor torques ----------------------------
+        #   tau = g(q, q') + M(q) Ks (q'_cmd - q')        Ks = 200 /s;  g: gravity + Coriolis;  M: joint inertia
+        #   tau clipped to the motors' limits
         mujoco.mj_fullM(m, self.mass, d.qM)
         inertia = self.mass[np.ix_(self.dofs, self.dofs)]
         torque = d.qfrc_bias[self.dofs] + inertia @ (self.servo_gain * (command - dq_now))
