@@ -1,4 +1,4 @@
-# GEEKBAR: Gestured End-Effector Kinematics-Based Action Retargeting
+# 6.4210 Final Project - Matteo Paz (perception) & Nico Rios (control, bc)
 
 Teleoperate a Franka Panda in robosuite with one hand in front of a dual-camera iPhone, save the runs, and train
 robomimic behaviour-cloning policies on them. Matteo Paz and Nicolas Rios, MIT 6.4210, Fall 2026.
@@ -12,7 +12,7 @@ robomimic behaviour-cloning policies on them. Matteo Paz and Nicolas Rios, MIT 6
 
 ## What you need
 
-A Mac with Xcode, an iPhone with two rear cameras, and a USB cable. Everything is in this repo.
+A Mac with Xcode, an iPhone with two rear cameras, and a USB cable.
 
 - **Phone app**: open `cam-teleop/CamTeleop.xcodeproj` in Xcode, choose a signing team and the phone, and run.
 - **Python environments and page dependencies**:
